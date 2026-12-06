@@ -1,150 +1,151 @@
-import { useState, useEffect, useCallback, useRef } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import axios from "axios";
+import { Compass, Loader2, Plus } from "lucide-react";
+import { useAuth } from "@/auth-hook";
 import {
-  getStats,
-  getForecast,
   acknowledgeSubscription,
+  listSubscriptions,
   unacknowledgeSubscription,
+  updateSubscription,
 } from "@/api/subscriptions";
+import { getStatistics } from "@/api/statistics";
 import type {
-  SubscriptionStats,
+  StatisticsOverview,
   Subscription,
-  SubscriptionForecast,
+  SubscriptionCreate,
 } from "@/api/types";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
-import { EmptyState, ErrorBanner } from "@/components/StateViews";
 import {
-  ShieldCheck,
-  BellRing,
-  CheckCircle2,
-  Plus,
-  ArrowRight,
-  Compass,
-} from "lucide-react";
+  buildActionQueue,
+  buildTopCategories,
+  buildUpcomingSchedule,
+  findPeakForecastMonth,
+} from "@/lib/dashboard";
+import { Button } from "@/components/ui/button";
+import { EmptyState, ErrorBanner } from "@/components/StateViews";
+import SubscriptionForm from "@/components/SubscriptionForm";
 import { toast } from "@/components/ui/toast-store";
-import { formatDueLabel } from "@/lib/due";
-import { formatCurrency } from "@/lib/currencies";
-import { cn, isNonAuthError, toastError } from "@/lib/utils";
+import { isNonAuthError, toastError } from "@/lib/utils";
+import { ActionQueueBand } from "@/components/dashboard/ActionQueueBand";
+import { OverviewBand } from "@/components/dashboard/OverviewBand";
+import { UpcomingScheduleCard } from "@/components/dashboard/UpcomingScheduleCard";
+import { SpendPulseColumn } from "@/components/dashboard/SpendPulseColumn";
 
 interface DashboardPageProps {
   onAddSubscription: () => void;
   reminderDays: number;
 }
 
-/** Count-up a number toward `target` over ~550ms, reduced-motion aware. */
-function useCountUp(target: number) {
-  const [value, setValue] = useState(0);
-  const frame = useRef<number | null>(null);
-  const reduce = useRef(false);
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      reduce.current = window.matchMedia(
-        "(prefers-reduced-motion: reduce)"
-      ).matches;
-    }
-  }, []);
-  useEffect(() => {
-    if (reduce.current) {
-      setValue(target);
-      return;
-    }
-    const start = performance.now();
-    const from = 0;
-    const dur = 550;
-    const tick = (now: number) => {
-      const p = Math.min(1, (now - start) / dur);
-      const eased = 1 - Math.pow(1 - p, 4);
-      setValue(from + (target - from) * eased);
-      if (p < 1) frame.current = requestAnimationFrame(tick);
-    };
-    frame.current = requestAnimationFrame(tick);
-    return () => {
-      if (frame.current) cancelAnimationFrame(frame.current);
-    };
-  }, [target]);
-  return value;
-}
-
-function HeroNumber({
-  value,
-  fmt,
-  className,
-}: {
-  value: number;
-  fmt: (n: number) => string;
-  className?: string;
-}) {
-  const animated = useCountUp(value);
-  return (
-    <p
-      className={cn(
-        "font-bold font-variant-numeric tabular-nums tracking-[-0.03em] text-foreground",
-        className
-      )}
-    >
-      {fmt(animated)}
-    </p>
-  );
-}
-
+// Reuses GET /subscriptions + GET /statistics?forecast_months=6 so Dashboard
+// stays strictly aligned with Calendar and Statistics without a separate backend
+// aggregation contract.
+// See ADR 2026-12-07-dashboard-command-center.
 export default function DashboardPage({
   onAddSubscription,
   reminderDays,
 }: DashboardPageProps) {
   const { t, i18n } = useTranslation();
-  const [stats, setStats] = useState<SubscriptionStats | null>(null);
-  const [forecast, setForecast] = useState<SubscriptionForecast | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const { user } = useAuth();
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    setLoadError(false);
-    try {
-      const [statsData, forecastData] = await Promise.all([
-        getStats(),
-        getForecast(),
-      ]);
-      setStats(statsData);
-      setForecast(forecastData);
-    } catch (err) {
-      setLoadError(true);
-      if (isNonAuthError(err)) {
-        toastError(err, t);
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [statistics, setStatistics] = useState<StatisticsOverview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [editingSub, setEditingSub] = useState<Subscription | null>(null);
+
+  const requestIdRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const fetchData = useCallback(
+    async (silent = false) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const reqId = ++requestIdRef.current;
+      if (silent && hasLoadedRef.current) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
+      setLoadError(false);
+
+      try {
+        const [subsData, statsData] = await Promise.all([
+          listSubscriptions(),
+          getStatistics({ forecast_months: 6 }, controller.signal),
+        ]);
+        if (reqId !== requestIdRef.current) return;
+        setSubscriptions(subsData);
+        setStatistics(statsData);
+        hasLoadedRef.current = true;
+      } catch (err) {
+        if (axios.isCancel(err) || reqId !== requestIdRef.current) return;
+        if (!hasLoadedRef.current) {
+          setLoadError(true);
+        }
+        if (isNonAuthError(err)) {
+          toastError(err, t);
+        }
+      } finally {
+        if (reqId === requestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [t]
+  );
 
   useEffect(() => {
-    fetchData();
+    void fetchData(false);
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [fetchData]);
 
   const locale = i18n.language;
   const baseCurrency =
-    forecast?.base_currency ?? stats?.base_currency ?? "CNY";
-  const fmt = (value: number) =>
-    new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: baseCurrency,
-      maximumFractionDigits: value < 100 ? 2 : 0,
-    }).format(value);
+    statistics?.base_currency ?? user?.base_currency ?? "CNY";
+
+  const projectionOptions = useMemo(
+    () => ({
+      today: new Date(),
+      reminderDays,
+      baseCurrency,
+    }),
+    // Re-evaluate `today` whenever dataset reloads
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [reminderDays, baseCurrency, subscriptions, statistics]
+  );
+
+  const actionQueue = useMemo(
+    () => buildActionQueue(subscriptions, projectionOptions),
+    [subscriptions, projectionOptions]
+  );
+
+  const schedule = useMemo(
+    () => buildUpcomingSchedule(subscriptions, projectionOptions, 30),
+    [subscriptions, projectionOptions]
+  );
+
+  const topCategories = useMemo(
+    () => buildTopCategories(statistics?.breakdowns.by_category ?? [], 4),
+    [statistics]
+  );
+
+  const peakMonth = useMemo(
+    () => findPeakForecastMonth(statistics?.forecast.months ?? []),
+    [statistics]
+  );
 
   const handleAcknowledge = async (sub: Subscription) => {
     try {
-      await acknowledgeSubscription(sub.id);
-      setStats((prev) =>
-        prev
-          ? {
-              ...prev,
-              due_soon: prev.due_soon.filter((s) => s.id !== sub.id),
-            }
-          : prev
+      const updated = await acknowledgeSubscription(sub.id);
+      setSubscriptions((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
       );
       toast({
         title: t("dashboard.acknowledgedTitle"),
@@ -163,14 +164,9 @@ export default function DashboardPage({
 
   const handleUndoAcknowledge = async (sub: Subscription) => {
     try {
-      await unacknowledgeSubscription(sub.id);
-      setStats((prev) =>
-        prev
-          ? {
-              ...prev,
-              due_soon: [sub, ...prev.due_soon],
-            }
-          : prev
+      const updated = await unacknowledgeSubscription(sub.id);
+      setSubscriptions((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
       );
       toast({ title: t("dashboard.undoneTitle") });
     } catch (err) {
@@ -180,49 +176,78 @@ export default function DashboardPage({
     }
   };
 
-  const dueSoon = stats?.due_soon ?? [];
-  const hasSubscriptions = (stats?.count ?? 0) > 0;
-  const isAllClear = !loading && !loadError && hasSubscriptions && dueSoon.length === 0;
-  const monthlySpend = stats?.total_monthly ?? 0;
-  const yearlySpend = stats?.total_yearly ?? 0;
-  const next30Days = forecast?.next_30_days_total ?? 0;
+  const handleEditSubmit = async (data: SubscriptionCreate) => {
+    if (!editingSub) return;
+    await updateSubscription(editingSub.id, data);
+    setEditingSub(null);
+    toast({ title: t("dashboard.updatedTitle") });
+    await fetchData(true);
+  };
+
+  const hasAnySubscriptions = subscriptions.length > 0;
 
   return (
     <div className="space-y-6">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="font-heading text-2xl font-bold leading-tight tracking-[-0.02em] text-foreground">
-            {t("dashboard.title")}
-          </h1>
+          <div className="flex items-center gap-2.5">
+            <h1 className="font-heading text-2xl font-bold leading-tight tracking-[-0.02em] text-foreground">
+              {t("dashboard.title")}
+            </h1>
+            {refreshing && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-0.5 text-xs font-medium text-muted-foreground"
+              >
+                <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                <span>{t("dashboard.refreshing")}</span>
+              </span>
+            )}
+          </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            {!loading && !loadError && hasSubscriptions
-              ? dueSoon.length > 0
-                ? t("dashboard.subtitleDue", { count: dueSoon.length })
+            {!loading && !loadError && hasAnySubscriptions
+              ? actionQueue.length > 0
+                ? t("dashboard.subtitleDue", { count: actionQueue.length })
                 : t("dashboard.subtitleClear", { days: reminderDays })
               : t("subscriptions.subtitle")}
           </p>
         </div>
-        <Button onClick={onAddSubscription} className="self-start sm:self-auto">
-          <Plus className="size-4" aria-hidden="true" />
-          {t("dashboard.addSubscription")}
-        </Button>
+        {(loading || loadError || hasAnySubscriptions) && (
+          <Button onClick={onAddSubscription} className="self-start sm:self-auto">
+            <Plus className="size-4" aria-hidden="true" />
+            {t("dashboard.addSubscription")}
+          </Button>
+        )}
       </header>
 
       {loading ? (
-        <div className="space-y-5" role="status" aria-live="polite" aria-label={t("dashboard.loading")}>
-          <div className="h-24 rounded-xl border border-border bg-card/70 animate-pulse" />
+        <div
+          className="space-y-5"
+          role="status"
+          aria-live="polite"
+          aria-label={t("dashboard.loading")}
+        >
+          <div className="h-24 animate-pulse rounded-xl border border-border bg-card/70" />
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <div className="h-52 rounded-xl border border-border bg-card/70 animate-pulse lg:col-span-7" />
-            <div className="h-52 rounded-xl border border-border bg-card/70 animate-pulse lg:col-span-5" />
+            <div className="h-52 animate-pulse rounded-xl border border-border bg-card/70 lg:col-span-7" />
+            <div className="h-52 animate-pulse rounded-xl border border-border bg-card/70 lg:col-span-5" />
+          </div>
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="h-80 animate-pulse rounded-xl border border-border bg-card/70 lg:col-span-7" />
+            <div className="flex flex-col gap-5 lg:col-span-5">
+              <div className="h-56 animate-pulse rounded-xl border border-border bg-card/70" />
+              <div className="h-48 animate-pulse rounded-xl border border-border bg-card/70" />
+            </div>
           </div>
         </div>
       ) : loadError ? (
         <ErrorBanner
           title={t("errors.loadFailed")}
           retryLabel={t("errors.retry")}
-          onRetry={() => void fetchData()}
+          onRetry={() => void fetchData(false)}
         />
-      ) : !hasSubscriptions ? (
+      ) : !hasAnySubscriptions ? (
         <EmptyState
           icon={<Compass className="size-6" />}
           title={t("dashboard.emptyTitle")}
@@ -235,174 +260,55 @@ export default function DashboardPage({
           }
         />
       ) : (
-        <>
-          {/* Priority Band — renewal-first amber queue or calm all-clear reassurance strip */}
-          {dueSoon.length > 0 ? (
-            <section
-              aria-label={t("dashboard.dueSoon")}
-              className="rounded-xl border border-pending-border bg-pending-surface p-5"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="flex items-center gap-2 font-heading text-base font-semibold text-pending">
-                  <BellRing className="size-4 shrink-0" aria-hidden="true" />
-                  <span>{t("dashboard.dueSoon")}</span>
-                </h2>
-                <Badge variant="pending" className="tabular-nums">
-                  {dueSoon.length}
-                </Badge>
-              </div>
-              <ul className="mt-4 flex flex-col gap-2.5" role="list">
-                {dueSoon.map((sub) => (
-                  <li
-                    key={sub.id}
-                    className="flex flex-col gap-3 rounded-lg border border-pending-border bg-card px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <Avatar className="size-8 shrink-0 rounded-lg after:rounded-lg">
-                        <AvatarImage
-                          src={sub.logo_url ?? undefined}
-                          alt={sub.name}
-                          className="rounded-lg object-contain"
-                        />
-                        <AvatarFallback className="rounded-lg bg-muted text-xs font-semibold text-text-secondary">
-                          {sub.name.charAt(0).toUpperCase()}
-                        </AvatarFallback>
-                      </Avatar>
-                      <div className="min-w-0">
-                        <p className="truncate font-medium text-foreground" title={sub.name}>
-                          {sub.name}
-                        </p>
-                        {sub.category?.name && (
-                          <p className="truncate text-xs text-muted-foreground">
-                            {sub.category.name}
-                          </p>
-                        )}
-                      </div>
-                    </div>
+        statistics && (
+          <>
+            <ActionQueueBand
+              items={actionQueue}
+              reminderDays={reminderDays}
+              baseCurrency={baseCurrency}
+              locale={locale}
+              onAcknowledge={(sub) => void handleAcknowledge(sub)}
+              onSelectSubscription={setEditingSub}
+            />
 
-                    <div className="flex flex-wrap items-center justify-between gap-2.5 sm:shrink-0 sm:justify-end">
-                      <div className="flex items-baseline gap-2">
-                        <span className="font-variant-numeric tabular-nums text-sm font-semibold text-foreground">
-                          {formatCurrency(sub.price, sub.currency, locale)}
-                        </span>
-                        <Badge variant="pending">
-                          {formatDueLabel(sub.next_billing_date, t)}
-                        </Badge>
-                      </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void handleAcknowledge(sub)}
-                      >
-                        <CheckCircle2 className="size-3.5 text-primary" aria-hidden="true" />
-                        {t("subscriptions.acknowledge")}
-                      </Button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ) : (
-            isAllClear && (
-              <section
-                aria-label={t("dashboard.allClear")}
-                className="flex items-center gap-4 rounded-xl border border-success-border bg-success-surface px-5 py-4"
-              >
-                <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-card border border-success-border">
-                  <ShieldCheck className="size-5 text-success" aria-hidden="true" />
-                </div>
-                <div className="min-w-0">
-                  <p className="font-heading text-base font-semibold text-success">
-                    {t("dashboard.allClear")}
-                  </p>
-                  <p className="mt-0.5 text-sm text-text-secondary">
-                    {t("dashboard.allClearSubtitle", { days: reminderDays })}
-                  </p>
-                </div>
-              </section>
-            )
-          )}
+            <OverviewBand
+              summary={statistics.summary}
+              portfolio={statistics.portfolio}
+              schedule={schedule}
+              baseCurrency={baseCurrency}
+              locale={locale}
+            />
 
-          {/* Asymmetric 7:5 Ledger Summary — breaks 3-equal-card grid and removes duplicate Yearly Spend */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <Card className="lg:col-span-7">
-              <CardContent className="flex h-full flex-col justify-between py-1">
-                <div>
-                  <p className="text-sm font-medium text-muted-foreground">
-                    {t("dashboard.monthlySpend")}
-                  </p>
-                  <HeroNumber
-                    value={monthlySpend}
-                    fmt={fmt}
-                    className="mt-2 text-4xl leading-none sm:text-[42px]"
-                  />
-                </div>
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <UpcomingScheduleCard
+                schedule={schedule}
+                baseCurrency={baseCurrency}
+                locale={locale}
+                onAcknowledge={(sub) => void handleAcknowledge(sub)}
+                onSelectSubscription={setEditingSub}
+              />
 
-                <div className="mt-7 grid grid-cols-2 gap-6 border-t border-border pt-5">
-                  <div>
-                    <p className="text-xs font-medium text-muted-foreground">
-                      {t("dashboard.yearlySpend")}
-                    </p>
-                    <p className="mt-1 font-variant-numeric tabular-nums text-lg font-semibold text-foreground">
-                      {fmt(yearlySpend)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs font-medium text-muted-foreground">
-                      {t("dashboard.activeSubscriptions")}
-                    </p>
-                    <div className="mt-1 flex items-baseline gap-2">
-                      <span className="font-variant-numeric tabular-nums text-lg font-semibold text-foreground">
-                        {stats?.count ?? 0}
-                      </span>
-                      <span className="truncate text-xs text-muted-foreground">
-                        {t("dashboard.activeSubscriptionsHint")}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            {forecast && (
-              <Card className="lg:col-span-5">
-                <CardContent className="flex h-full flex-col justify-between py-1">
-                  <div>
-                    <p className="text-sm font-medium text-muted-foreground">
-                      {t("dashboard.nextMonthProjection")}
-                    </p>
-                    <HeroNumber
-                      value={next30Days}
-                      fmt={fmt}
-                      className="mt-2 text-3xl leading-none sm:text-4xl"
-                    />
-                    <p className="mt-3 max-w-prose text-sm leading-relaxed text-muted-foreground">
-                      {t("dashboard.nextMonthProjectionSubtitle")}
-                    </p>
-                  </div>
-
-                  <div className="mt-6 flex flex-wrap items-center gap-4 border-t border-border pt-4 text-sm">
-                    <Link
-                      to="/calendar"
-                      className="inline-flex items-center gap-1 font-medium text-primary hover:text-primary-hover hover:underline underline-offset-4"
-                    >
-                      <span>{t("dashboard.viewCalendar")}</span>
-                      <ArrowRight className="size-3.5" aria-hidden="true" />
-                    </Link>
-                    <Link
-                      to="/statistics"
-                      className="inline-flex items-center gap-1 font-medium text-text-secondary hover:text-foreground hover:underline underline-offset-4"
-                    >
-                      <span>{t("dashboard.viewStatistics")}</span>
-                      <ArrowRight className="size-3.5" aria-hidden="true" />
-                    </Link>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-          </div>
-        </>
+              <SpendPulseColumn
+                months={statistics.forecast.months}
+                peakMonth={peakMonth}
+                topCategories={topCategories}
+                baseCurrency={baseCurrency}
+                locale={locale}
+              />
+            </div>
+          </>
+        )
       )}
+
+      <SubscriptionForm
+        key={editingSub ? `dashboard-edit-${editingSub.id}` : "dashboard-edit-idle"}
+        open={editingSub !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingSub(null);
+        }}
+        subscription={editingSub}
+        onSubmit={handleEditSubmit}
+      />
     </div>
   );
 }

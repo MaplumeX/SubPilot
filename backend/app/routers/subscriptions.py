@@ -298,6 +298,7 @@ def get_stats(
     # Not affected by sub.reminder_enabled (D2: that only gates notifications).
     candidate_subs = (
         db.query(Subscription)
+        .options(joinedload(Subscription.category), joinedload(Subscription.payment_method))
         .filter(
             Subscription.user_id == current_user.id,
             Subscription.status == SubscriptionStatus.active,
@@ -308,6 +309,7 @@ def get_stats(
                 Subscription.acknowledged_billing_date != Subscription.next_billing_date,
             ),
         )
+        .order_by(Subscription.next_billing_date.asc(), Subscription.id.asc())
         .all()
     )
     user_reminder_days = current_user.reminder_days

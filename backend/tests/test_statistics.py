@@ -1,6 +1,6 @@
 import os
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 os.environ["SECRET_KEY"] = "test-secret-key-with-at-least-32-characters"
@@ -481,6 +481,54 @@ class StatisticsEndpointContractTests(unittest.TestCase):
         self.assertEqual(body["summary"]["total_monthly"], 122.0)  # 72 + 50
         self.assertEqual(body["applied_filters"]["include_trial"], True)
         self.assertEqual(body["applied_filters"]["forecast_months"], 6)
+
+    def test_legacy_stats_due_soon_sorted_and_eager_loaded(self) -> None:
+        today = date.today()
+        # Insert later date before earlier date so ordering must come from ORDER BY.
+        self.db.add_all(
+            [
+                Subscription(
+                    user_id=self.user_a.id,
+                    name="Later Renewal",
+                    price=20.0,
+                    currency="CNY",
+                    cycle_count=1,
+                    cycle_unit=CycleUnit.month,
+                    category_id=self.cat_cloud.id,
+                    payment_method_id=self.pm_visa.id,
+                    status=SubscriptionStatus.active,
+                    start_date=today,
+                    next_billing_date=today + timedelta(days=2),
+                    auto_renew=True,
+                ),
+                Subscription(
+                    user_id=self.user_a.id,
+                    name="Tomorrow Renewal",
+                    price=30.0,
+                    currency="CNY",
+                    cycle_count=1,
+                    cycle_unit=CycleUnit.month,
+                    category_id=self.cat_media.id,
+                    payment_method_id=self.pm_alipay.id,
+                    status=SubscriptionStatus.active,
+                    start_date=today,
+                    next_billing_date=today + timedelta(days=1),
+                    auto_renew=True,
+                ),
+            ]
+        )
+        self.db.commit()
+
+        resp = self.client.get("/api/v1/subscriptions/stats")
+        self.assertEqual(resp.status_code, 200)
+        due_soon = resp.json()["due_soon"]
+        dates = [item["next_billing_date"] for item in due_soon]
+        self.assertEqual(dates, sorted(dates))
+        names = [item["name"] for item in due_soon]
+        self.assertLess(names.index("Tomorrow Renewal"), names.index("Later Renewal"))
+        tomorrow_item = next(item for item in due_soon if item["name"] == "Tomorrow Renewal")
+        self.assertEqual(tomorrow_item["category"]["name"], "Media")
+        self.assertEqual(tomorrow_item["payment_method"]["name"], "Alipay")
 
 
 if __name__ == "__main__":
