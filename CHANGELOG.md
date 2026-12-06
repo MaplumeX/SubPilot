@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-07
+
+### Added
+
+- **statistics:** Multi-dimensional analytics workbench with server-side filters (category, payment method, currency, billing cycle, trial, auto-renew, forecast window), filter bar, summary band, cashflow chart, dimension breakdown, and spending ranking backed by a new `/api/v1/statistics` endpoint.
+- **calendar:** Projected cashflow view that projects recurring billing cycles for any month, with monthly summary, status/category/payment filters, Month/Agenda toggle, day-detail sheet (reminders, acknowledgement, edit handoff), and RFC 5545 `.ics` export of filtered 12-month events.
+- **dashboard:** Rebuilt overview as a renewal command center — unified action queue for active and trial renewals, 30-day schedule, spend pulse, and category drill-downs.
+
+### Changed
+
+- **ui:** Adopt the twilight indigo design system — documented semantic tokens and contrast-checked ramps replace the default shadcn palette, plus a fixed desktop sidebar, mobile sheet navigation, auth shell, and shared state views across all screens.
+- **dashboard:** Support inline editing and acknowledgement with silent refresh; sort and eager-load `due_soon` statistics.
+- **performance:** Extract shared amortization and FX helpers, add `joinedload` and rate caching to remove N+1 queries in analytics.
+
+### Fixed
+
+- **calendar:** Cover recurring-cycle projection logic with tests to keep projected dates and amounts consistent across months.
+
 ## [1.1.6] - 2026-09-01
 
 ### Changed
