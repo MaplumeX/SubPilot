@@ -1,6 +1,18 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, RefreshCw, LayoutGrid, List, Trash2, CheckCircle2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  RefreshCw,
+  LayoutGrid,
+  List,
+  Trash2,
+  CheckCircle2,
+  Search,
+  X,
+  Plus,
+  CreditCard,
+} from "lucide-react";
 import {
   listSubscriptions,
   deleteSubscription,
@@ -12,10 +24,16 @@ import {
 } from "@/api/subscriptions";
 import { listCategories as listCategoryEntities } from "@/api/categories";
 import { getNotificationSettings } from "@/api/notifications";
-import type { Category, Subscription, SubscriptionCreate, SubscriptionUpdate, CycleUnit } from "@/api/types";
+import type {
+  Category,
+  Subscription,
+  SubscriptionCreate,
+  SubscriptionUpdate,
+  CycleUnit,
+} from "@/api/types";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent } from "@/components/ui/card";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import {
   Table,
@@ -35,10 +53,16 @@ import {
 import SubscriptionForm from "@/components/SubscriptionForm";
 import SubscriptionCard from "@/components/SubscriptionCard";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import { EmptyState, ErrorBanner } from "@/components/StateViews";
 import { toast } from "@/components/ui/toast-store";
-import { formatDueLabel, formatNextBillingDate, isDueWithin, effectiveDaysFor } from "@/lib/due";
+import {
+  formatDueLabel,
+  formatNextBillingDate,
+  isDueWithin,
+  effectiveDaysFor,
+} from "@/lib/due";
 import { formatCurrency } from "@/lib/currencies";
-import { isNonAuthError, toastError } from "@/lib/utils";
+import { cn, isNonAuthError, toastError } from "@/lib/utils";
 
 type ViewMode = "table" | "card";
 
@@ -64,7 +88,9 @@ function getInitialSortState(): { field: string; order: string } {
       if (
         parsed &&
         typeof parsed.field === "string" &&
-        SORTABLE_FIELDS.includes(parsed.field as (typeof SORTABLE_FIELDS)[number]) &&
+        SORTABLE_FIELDS.includes(
+          parsed.field as (typeof SORTABLE_FIELDS)[number]
+        ) &&
         (parsed.order === "asc" || parsed.order === "desc")
       ) {
         return { field: parsed.field, order: parsed.order };
@@ -81,29 +107,40 @@ function SortableHeader({
   label,
   activeSort,
   order,
+  align = "left",
   onSort,
 }: {
   field: string;
   label: string;
   activeSort: string;
   order: string;
+  align?: "left" | "right";
   onSort: (field: string) => void;
 }) {
   const isActive = activeSort === field;
   return (
     <TableHead
-      className="select-none p-0"
-      aria-sort={isActive ? (order === "asc" ? "ascending" : "descending") : undefined}
+      className={cn("select-none p-0", align === "right" && "text-right")}
+      aria-sort={
+        isActive ? (order === "asc" ? "ascending" : "descending") : undefined
+      }
     >
       <button
         type="button"
         onClick={() => onSort(field)}
-        className="flex w-full items-center gap-1 px-2 py-2 text-left font-medium text-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 rounded-sm"
-      >
-        {label}
-        {isActive && (
-          order === "asc" ? <ArrowUp className="size-4" /> : <ArrowDown className="size-4" />
+        className={cn(
+          "flex h-10 w-full items-center gap-1 px-3 text-xs font-medium tracking-wide text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+          align === "right" ? "justify-end text-right" : "text-left",
+          isActive && "text-foreground"
         )}
+      >
+        <span>{label}</span>
+        {isActive &&
+          (order === "asc" ? (
+            <ArrowUp className="size-3.5 text-primary" aria-hidden="true" />
+          ) : (
+            <ArrowDown className="size-3.5 text-primary" aria-hidden="true" />
+          ))}
       </button>
     </TableHead>
   );
@@ -113,14 +150,20 @@ export default function SubscriptionsPage() {
   const { t, i18n } = useTranslation();
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const [filterCategory, setFilterCategory] = useState<number | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>("");
   const [baseCurrency, setBaseCurrency] = useState<string>("CNY");
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Subscription | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [sortBy, setSortBy] = useState<string>(() => getInitialSortState().field);
-  const [sortOrder, setSortOrder] = useState<string>(() => getInitialSortState().order);
+  const [sortBy, setSortBy] = useState<string>(
+    () => getInitialSortState().field
+  );
+  const [sortOrder, setSortOrder] = useState<string>(
+    () => getInitialSortState().order
+  );
   const [viewMode, setViewMode] = useState<ViewMode>(getInitialViewMode);
   const [reminderDays, setReminderDays] = useState<number>(3);
   const [deleteTarget, setDeleteTarget] = useState<Subscription | null>(null);
@@ -143,21 +186,22 @@ export default function SubscriptionsPage() {
         toastError(err, t);
       }
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     fetchCategories();
     getNotificationSettings()
       .then((s) => setReminderDays(s.reminder_days))
       .catch((err) => {
-        // 401 handled by interceptor; default reminderDays stays at 3.
         if (isNonAuthError(err)) {
           toastError(err, t);
         }
       });
-  }, [fetchCategories]);
+  }, [fetchCategories, t]);
 
   const fetchSubscriptions = useCallback(async () => {
+    setLoading(true);
+    setLoadError(false);
     try {
       const params: Record<string, string | number> = {};
       if (filterCategory != null) params.category = filterCategory;
@@ -166,19 +210,21 @@ export default function SubscriptionsPage() {
         params.sort_by = sortBy;
         params.sort_order = sortOrder;
       }
-      const data = await listSubscriptions(params);
+      const [data, stats] = await Promise.all([
+        listSubscriptions(params),
+        getStats(),
+      ]);
       setSubscriptions(data);
-      const stats = await getStats();
       setBaseCurrency(stats.base_currency);
     } catch (err) {
-      // 401 handled by interceptor; surface all other failures.
+      setLoadError(true);
       if (isNonAuthError(err)) {
         toastError(err, t);
       }
     } finally {
       setLoading(false);
     }
-  }, [filterCategory, filterStatus, sortBy, sortOrder]);
+  }, [filterCategory, filterStatus, sortBy, sortOrder, t]);
 
   useEffect(() => {
     fetchSubscriptions();
@@ -212,7 +258,15 @@ export default function SubscriptionsPage() {
     try {
       const updated = await acknowledgeSubscription(id);
       setSubscriptions((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, acknowledged_billing_date: updated.acknowledged_billing_date, next_billing_date: updated.next_billing_date } : s))
+        prev.map((s) =>
+          s.id === id
+            ? {
+                ...s,
+                acknowledged_billing_date: updated.acknowledged_billing_date,
+                next_billing_date: updated.next_billing_date,
+              }
+            : s
+        )
       );
       toast({
         title: t("dashboard.acknowledgedTitle"),
@@ -223,7 +277,6 @@ export default function SubscriptionsPage() {
         },
       });
     } catch (err) {
-      // 401 handled by interceptor; surface all other failures.
       if (isNonAuthError(err)) {
         toastError(err, t);
       }
@@ -235,9 +288,7 @@ export default function SubscriptionsPage() {
       await unacknowledgeSubscription(id);
       setSubscriptions((prev) =>
         prev.map((s) =>
-          s.id === id
-            ? { ...s, acknowledged_billing_date: null }
-            : s
+          s.id === id ? { ...s, acknowledged_billing_date: null } : s
         )
       );
       toast({ title: t("dashboard.undoneTitle") });
@@ -248,13 +299,17 @@ export default function SubscriptionsPage() {
     }
   };
 
-  const isDueSoon = (sub: Subscription) => isDueWithin(sub.next_billing_date, effectiveDaysFor(sub, reminderDays));
+  const isDueSoon = (sub: Subscription) =>
+    isDueWithin(sub.next_billing_date, effectiveDaysFor(sub, reminderDays));
 
   const formatCycle = (cycle_count: number, cycle_unit: CycleUnit) => {
     if (cycle_count === 1) {
       return t(`subscriptions.cycle_single.${cycle_unit}`);
     }
-    return t(`subscriptions.cycle_multi`, { count: cycle_count, unit: t(`subscriptions.cycle_units.${cycle_unit}`) });
+    return t(`subscriptions.cycle_multi`, {
+      count: cycle_count,
+      unit: t(`subscriptions.cycle_units.${cycle_unit}`),
+    });
   };
 
   const handleSort = (field: string) => {
@@ -270,112 +325,257 @@ export default function SubscriptionsPage() {
     setSortBy(newSortBy);
     setSortOrder(newSortOrder);
     try {
-      localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify({ field: newSortBy, order: newSortOrder }));
+      localStorage.setItem(
+        SORT_STORAGE_KEY,
+        JSON.stringify({ field: newSortBy, order: newSortOrder })
+      );
     } catch {
       // localStorage unavailable
     }
   };
 
+  const hasActiveFilters =
+    filterCategory != null || filterStatus !== "" || searchQuery.trim() !== "";
+
+  const resetFilters = () => {
+    setSearchQuery("");
+    setFilterCategory(null);
+    setFilterStatus("");
+  };
+
+  const visibleSubscriptions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return subscriptions;
+    return subscriptions.filter((sub) => {
+      const haystacks = [
+        sub.name,
+        sub.category?.name ?? "",
+        sub.payment_method?.name ?? "",
+        sub.notes ?? "",
+      ];
+      return haystacks.some((h) => h.toLowerCase().includes(q));
+    });
+  }, [subscriptions, searchQuery]);
+
+  const showToolbar = !loadError && (subscriptions.length > 0 || hasActiveFilters);
+
   return (
-    <div className="space-y-4">
-      <div className="flex items-end justify-between gap-4">
+    <div className="space-y-6">
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 className="font-heading text-2xl font-bold leading-tight tracking-[-0.01em]">{t("subscriptions.title")}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">{t("subscriptions.subtitle")}</p>
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="font-heading text-2xl font-bold leading-tight tracking-[-0.02em] text-foreground">
+              {t("subscriptions.title")}
+            </h1>
+            {!loading && !loadError && visibleSubscriptions.length > 0 && (
+              <span className="font-variant-numeric tabular-nums text-sm text-muted-foreground">
+                {t("subscriptions.countSummary", {
+                  count: visibleSubscriptions.length,
+                })}
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {t("subscriptions.subtitle")}
+          </p>
         </div>
         <Button
           onClick={() => {
             setEditing(null);
             setFormOpen(true);
           }}
+          className="self-start sm:self-auto"
         >
+          <Plus className="size-4" aria-hidden="true" />
           {t("subscriptions.addSubscription")}
         </Button>
-      </div>
+      </header>
 
-      <div className="flex items-center gap-4">
-        <Select value={filterCategory != null ? String(filterCategory) : "__all__"} onValueChange={(v) => setFilterCategory(v === "__all__" ? null : Number(v))}>
-          <SelectTrigger className="w-[160px]">
-            <SelectValue label={filterCategory != null ? categories.find((c) => c.id === filterCategory)?.name : t("subscriptions.allCategories")} placeholder={t("subscriptions.allCategories")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="__all__">{t("subscriptions.allCategories")}</SelectItem>
-            {categories.map((cat) => (
-              <SelectItem key={cat.id} value={String(cat.id)}>
-                {cat.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      {showToolbar && (
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="relative flex-1 sm:max-w-xs">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t("subscriptions.searchPlaceholder")}
+              aria-label={t("subscriptions.searchPlaceholder")}
+              className="pl-9 pr-8 bg-card"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label={t("subscriptions.resetFilters")}
+                className="absolute top-1/2 right-2 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
 
-        <Select value={filterStatus || "__all__"} onValueChange={(v) => setFilterStatus(v === "__all__" ? "" : (v ?? ""))}>
-          <SelectTrigger className="w-[160px]">
-            <SelectValue label={filterStatus ? t(`subscriptions.statuses.${filterStatus}`) : t("subscriptions.allStatuses")} placeholder={t("subscriptions.allStatuses")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="__all__">{t("subscriptions.allStatuses")}</SelectItem>
-            {STATUSES.map((s) => (
-              <SelectItem key={s} value={s}>
-                {t(`subscriptions.statuses.${s}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Select
+              value={filterCategory != null ? String(filterCategory) : "__all__"}
+              onValueChange={(v) =>
+                setFilterCategory(v === "__all__" ? null : Number(v))
+              }
+            >
+              <SelectTrigger className="w-[152px] bg-card">
+                <SelectValue
+                  label={
+                    filterCategory != null
+                      ? categories.find((c) => c.id === filterCategory)?.name
+                      : t("subscriptions.allCategories")
+                  }
+                  placeholder={t("subscriptions.allCategories")}
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">
+                  {t("subscriptions.allCategories")}
+                </SelectItem>
+                {categories.map((cat) => (
+                  <SelectItem key={cat.id} value={String(cat.id)}>
+                    {cat.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-        <div className="ml-auto flex gap-1">
-          <Button
-            variant={viewMode === "table" ? "default" : "outline"}
-            size="icon-sm"
-            onClick={() => handleViewModeChange("table")}
-            aria-label={t("subscriptions.viewTable")}
-          >
-            <List className="size-4" />
-          </Button>
-          <Button
-            variant={viewMode === "card" ? "default" : "outline"}
-            size="icon-sm"
-            onClick={() => handleViewModeChange("card")}
-            aria-label={t("subscriptions.viewCard")}
-          >
-            <LayoutGrid className="size-4" />
-          </Button>
+            <Select
+              value={filterStatus || "__all__"}
+              onValueChange={(v) =>
+                setFilterStatus(v === "__all__" ? "" : (v ?? ""))
+              }
+            >
+              <SelectTrigger className="w-[140px] bg-card">
+                <SelectValue
+                  label={
+                    filterStatus
+                      ? t(`subscriptions.statuses.${filterStatus}`)
+                      : t("subscriptions.allStatuses")
+                  }
+                  placeholder={t("subscriptions.allStatuses")}
+                />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">
+                  {t("subscriptions.allStatuses")}
+                </SelectItem>
+                {STATUSES.map((s) => (
+                  <SelectItem key={s} value={s}>
+                    {t(`subscriptions.statuses.${s}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            {/* Segmented table / card switcher */}
+            <div
+              role="group"
+              aria-label={t("subscriptions.viewTable")}
+              className="ml-auto inline-flex items-center rounded-lg border border-border bg-muted/60 p-0.5 sm:ml-0"
+            >
+              <button
+                type="button"
+                onClick={() => handleViewModeChange("table")}
+                aria-pressed={viewMode === "table"}
+                aria-label={t("subscriptions.viewTable")}
+                className={cn(
+                  "inline-flex size-8 items-center justify-center rounded-md transition-[color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                  viewMode === "table"
+                    ? "bg-card text-foreground shadow-ledger-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <List className="size-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleViewModeChange("card")}
+                aria-pressed={viewMode === "card"}
+                aria-label={t("subscriptions.viewCard")}
+                className={cn(
+                  "inline-flex size-8 items-center justify-center rounded-md transition-[color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                  viewMode === "card"
+                    ? "bg-card text-foreground shadow-ledger-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <LayoutGrid className="size-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
       {loading ? (
-        <div className="space-y-2" role="status" aria-live="polite">
+        <div
+          className="space-y-2.5"
+          role="status"
+          aria-live="polite"
+          aria-label={t("subscriptions.loading")}
+        >
           {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="h-12 rounded-md bg-muted/40 animate-pulse" />
+            <div
+              key={i}
+              className="h-14 rounded-xl border border-border bg-card/70 animate-pulse"
+            />
           ))}
         </div>
-      ) : subscriptions.length === 0 ? (
-        <Card className="ring-foreground/10">
-          <CardContent className="flex flex-col items-center gap-3 py-16 text-center">
-            <div className="flex size-12 items-center justify-center rounded-full bg-muted">
-              <LayoutGrid className="size-6 text-muted-foreground" aria-hidden="true" />
-            </div>
-            <p className="font-medium">{t("subscriptions.noSubscriptions")}</p>
-            <p className="text-sm text-muted-foreground">{t("subscriptions.noSubscriptionsHint")}</p>
-            <Button
-              onClick={() => {
-                setEditing(null);
-                setFormOpen(true);
-              }}
-            >
-              {t("subscriptions.addSubscription")}
-            </Button>
-          </CardContent>
-        </Card>
+      ) : loadError ? (
+        <ErrorBanner
+          title={t("errors.loadFailed")}
+          retryLabel={t("errors.retry")}
+          onRetry={() => void fetchSubscriptions()}
+        />
+      ) : visibleSubscriptions.length === 0 ? (
+        hasActiveFilters ? (
+          <EmptyState
+            icon={<Search className="size-6" />}
+            title={t("subscriptions.noMatchTitle")}
+            description={t("subscriptions.noMatchHint")}
+            action={
+              <Button variant="outline" onClick={resetFilters}>
+                {t("subscriptions.resetFilters")}
+              </Button>
+            }
+          />
+        ) : (
+          <EmptyState
+            icon={<CreditCard className="size-6" />}
+            title={t("subscriptions.noSubscriptions")}
+            description={t("subscriptions.noSubscriptionsHint")}
+            action={
+              <Button
+                onClick={() => {
+                  setEditing(null);
+                  setFormOpen(true);
+                }}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                {t("subscriptions.addSubscription")}
+              </Button>
+            }
+          />
+        )
       ) : viewMode === "card" ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {subscriptions.map((sub) => (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {visibleSubscriptions.map((sub) => (
             <SubscriptionCard
               key={sub.id}
               subscription={sub}
               baseCurrency={baseCurrency}
               locale={i18n.language}
-              onEdit={(s) => { setEditing(s); setFormOpen(true); }}
-              onDelete={(sub) => setDeleteTarget(sub)}
+              onEdit={(s) => {
+                setEditing(s);
+                setFormOpen(true);
+              }}
+              onDelete={(target) => setDeleteTarget(target)}
               onAcknowledge={handleAcknowledge}
               isDueSoon={isDueSoon}
               formatCycle={formatCycle}
@@ -383,59 +583,109 @@ export default function SubscriptionsPage() {
           ))}
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-md border">
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
           <Table>
             <TableHeader>
-              <TableRow className="bg-muted/30 hover:bg-muted/30">
-                <SortableHeader field="name" label={t("subscriptions.name")} activeSort={sortBy} order={sortOrder} onSort={handleSort} />
-                <SortableHeader field="converted_price" label={t("subscriptions.price")} activeSort={sortBy} order={sortOrder} onSort={handleSort} />
-                <TableHead>{t("subscriptions.cycle")}</TableHead>
+              <TableRow className="bg-muted/35 hover:bg-muted/35">
+                <SortableHeader
+                  field="name"
+                  label={t("subscriptions.name")}
+                  activeSort={sortBy}
+                  order={sortOrder}
+                  onSort={handleSort}
+                />
+                <SortableHeader
+                  field="converted_price"
+                  label={t("subscriptions.price")}
+                  activeSort={sortBy}
+                  order={sortOrder}
+                  align="right"
+                  onSort={handleSort}
+                />
                 <TableHead>{t("subscriptions.category")}</TableHead>
-                <TableHead>{t("subscriptions.paymentMethod")}</TableHead>
                 <TableHead>{t("subscriptions.status")}</TableHead>
-                <TableHead>{t("subscriptions.auto_renew")}</TableHead>
-                <SortableHeader field="next_billing_date" label={t("subscriptions.nextBilling")} activeSort={sortBy} order={sortOrder} onSort={handleSort} />
-                <TableHead className="text-right">{t("subscriptions.actions")}</TableHead>
+                <SortableHeader
+                  field="next_billing_date"
+                  label={t("subscriptions.nextBilling")}
+                  activeSort={sortBy}
+                  order={sortOrder}
+                  onSort={handleSort}
+                />
+                <TableHead className="text-right">
+                  {t("subscriptions.actions")}
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {subscriptions.map((sub) => {
+              {visibleSubscriptions.map((sub) => {
                 const dueSoon = isDueSoon(sub);
                 const acknowledged =
                   sub.acknowledged_billing_date != null &&
                   sub.acknowledged_billing_date === sub.next_billing_date;
                 return (
-                  <TableRow key={sub.id} className="transition-colors hover:bg-muted/30">
+                  <TableRow key={sub.id}>
                     <TableCell className="font-medium">
-                      <div className="flex items-center gap-2">
-                        <Avatar className="size-7 rounded-md after:rounded-md">
-                          <AvatarImage src={sub.logo_url ?? undefined} alt={sub.name} className="rounded-md object-contain" />
-                          <AvatarFallback>{sub.name.charAt(0).toUpperCase()}</AvatarFallback>
+                      <div className="flex items-center gap-2.5">
+                        <Avatar className="size-8 shrink-0 rounded-lg after:rounded-lg">
+                          <AvatarImage
+                            src={sub.logo_url ?? undefined}
+                            alt={sub.name}
+                            className="rounded-lg object-contain"
+                          />
+                          <AvatarFallback className="rounded-lg bg-muted text-xs font-semibold text-text-secondary">
+                            {sub.name.charAt(0).toUpperCase()}
+                          </AvatarFallback>
                         </Avatar>
-                        <span>{sub.name}</span>
-                        {dueSoon && (
-                          <Badge variant={acknowledged ? "success" : "pending"} className="ml-2">
-                            {acknowledged
-                              ? t("subscriptions.acknowledged")
-                              : formatDueLabel(sub.next_billing_date, t)}
-                          </Badge>
-                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="max-w-[190px] truncate text-foreground"
+                              title={sub.name}
+                            >
+                              {sub.name}
+                            </span>
+                            {dueSoon && (
+                              <Badge
+                                variant={acknowledged ? "success" : "pending"}
+                              >
+                                {acknowledged
+                                  ? t("subscriptions.acknowledged")
+                                  : formatDueLabel(sub.next_billing_date, t)}
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </TableCell>
-                    <TableCell>
-                      {formatCurrency(sub.price, sub.currency, i18n.language)}
-                      {sub.converted_price != null && sub.currency !== baseCurrency && (
-                        <span className="ml-1 text-xs text-muted-foreground">
-                          (~{new Intl.NumberFormat(i18n.language, { style: "currency", currency: baseCurrency }).format(sub.converted_price)})
+                    <TableCell className="text-right font-variant-numeric tabular-nums">
+                      <div className="flex items-baseline justify-end gap-1">
+                        <span className="font-semibold text-foreground">
+                          {formatCurrency(sub.price, sub.currency, i18n.language)}
                         </span>
+                        <span className="text-xs text-muted-foreground">
+                          / {formatCycle(sub.cycle_count, sub.cycle_unit)}
+                        </span>
+                      </div>
+                      {sub.converted_price != null &&
+                        sub.currency !== baseCurrency && (
+                          <div className="text-xs text-muted-foreground">
+                            ~
+                            {new Intl.NumberFormat(i18n.language, {
+                              style: "currency",
+                              currency: baseCurrency,
+                            }).format(sub.converted_price)}
+                          </div>
+                        )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="text-sm text-foreground">
+                        {sub.category?.name ?? "—"}
+                      </div>
+                      {sub.payment_method?.name && (
+                        <div className="text-xs text-muted-foreground">
+                          {sub.payment_method.name}
+                        </div>
                       )}
-                    </TableCell>
-                    <TableCell>{formatCycle(sub.cycle_count, sub.cycle_unit)}</TableCell>
-                    <TableCell>
-                      {sub.category?.name ?? "-"}
-                    </TableCell>
-                    <TableCell>
-                      {sub.payment_method?.name ?? "-"}
                     </TableCell>
                     <TableCell>
                       <Badge
@@ -450,21 +700,55 @@ export default function SubscriptionsPage() {
                         {t(`subscriptions.statuses.${sub.status}`)}
                       </Badge>
                     </TableCell>
-                    <TableCell>
-                      <span
-                        title={sub.auto_renew ? t("subscriptions.auto_renew_enabled") : t("subscriptions.auto_renew_disabled")}
-                        aria-label={sub.auto_renew ? t("subscriptions.auto_renew_enabled") : t("subscriptions.auto_renew_disabled")}
-                        role="img"
-                        className="inline-flex items-center"
-                      >
-                        <RefreshCw
-                          className={`size-4 ${sub.auto_renew ? "text-pending" : "text-muted-foreground/80"}`}
-                        />
-                      </span>
+                    <TableCell className="font-variant-numeric tabular-nums text-text-secondary">
+                      <div className="flex items-center gap-2">
+                        <span>
+                          {formatNextBillingDate(
+                            sub.next_billing_date,
+                            i18n.language,
+                            t
+                          )}
+                        </span>
+                        <span
+                          title={
+                            sub.auto_renew
+                              ? t("subscriptions.auto_renew_enabled")
+                              : t("subscriptions.auto_renew_disabled")
+                          }
+                          aria-label={
+                            sub.auto_renew
+                              ? t("subscriptions.auto_renew_enabled")
+                              : t("subscriptions.auto_renew_disabled")
+                          }
+                          role="img"
+                          className="inline-flex shrink-0 items-center"
+                        >
+                          <RefreshCw
+                            className={cn(
+                              "size-3.5",
+                              sub.auto_renew
+                                ? "text-primary"
+                                : "text-muted-foreground/50"
+                            )}
+                          />
+                        </span>
+                      </div>
                     </TableCell>
-                    <TableCell>{formatNextBillingDate(sub.next_billing_date, i18n.language, t)}</TableCell>
                     <TableCell className="text-right">
-                      <div className="flex justify-end gap-2">
+                      <div className="flex justify-end gap-1.5">
+                        {dueSoon && !acknowledged && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleAcknowledge(sub.id)}
+                          >
+                            <CheckCircle2
+                              className="size-3.5 text-primary"
+                              aria-hidden="true"
+                            />
+                            {t("subscriptions.acknowledge")}
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"
@@ -475,16 +759,6 @@ export default function SubscriptionsPage() {
                         >
                           {t("subscriptions.edit")}
                         </Button>
-                        {dueSoon && !acknowledged && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleAcknowledge(sub.id)}
-                          >
-                            <CheckCircle2 className="size-4 text-pending" />
-                            {t("subscriptions.acknowledge")}
-                          </Button>
-                        )}
                         <Button
                           variant="ghost"
                           size="icon-sm"
@@ -492,7 +766,7 @@ export default function SubscriptionsPage() {
                           onClick={() => setDeleteTarget(sub)}
                           aria-label={t("subscriptions.delete")}
                         >
-                          <Trash2 className="size-4" />
+                          <Trash2 className="size-4" aria-hidden="true" />
                         </Button>
                       </div>
                     </TableCell>
@@ -517,9 +791,13 @@ export default function SubscriptionsPage() {
 
       <ConfirmDialog
         open={deleteTarget != null}
-        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
         title={t("subscriptions.confirmDeleteTitle")}
-        message={t("subscriptions.confirmDeleteMessage", { name: deleteTarget?.name ?? "" })}
+        message={t("subscriptions.confirmDeleteMessage", {
+          name: deleteTarget?.name ?? "",
+        })}
         confirmLabel={t("subscriptions.confirmDeleteConfirm")}
         cancelLabel={t("subscriptions.confirmDeleteCancel")}
         destructive

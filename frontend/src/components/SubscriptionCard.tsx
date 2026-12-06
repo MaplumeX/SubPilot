@@ -1,12 +1,19 @@
 import { useTranslation } from "react-i18next";
 import { RefreshCw, CheckCircle2, Trash2 } from "lucide-react";
 import type { Subscription, CycleUnit } from "@/api/types";
-import { Card, CardHeader, CardTitle, CardContent, CardFooter } from "@/components/ui/card";
+import {
+  Card,
+  CardHeader,
+  CardTitle,
+  CardContent,
+  CardFooter,
+} from "@/components/ui/card";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatDueLabel, formatNextBillingDate } from "@/lib/due";
 import { formatCurrency } from "@/lib/currencies";
+import { cn } from "@/lib/utils";
 
 interface SubscriptionCardProps {
   subscription: Subscription;
@@ -38,20 +45,30 @@ export default function SubscriptionCard({
   const canAcknowledge = dueSoon && !acknowledged;
 
   return (
-    <Card className="transition-shadow hover:shadow-ambient-low">
-      <CardHeader>
+    <Card className="transition-[border-color,box-shadow] duration-150 hover:border-border-strong hover:shadow-ledger-sm">
+      <CardHeader className="pb-1">
         <div className="flex items-start justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Avatar className="size-8 shrink-0 rounded-md after:rounded-md">
-              <AvatarImage src={sub.logo_url ?? undefined} alt={sub.name} className="rounded-md object-contain" />
-              <AvatarFallback>{sub.name.charAt(0).toUpperCase()}</AvatarFallback>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Avatar className="size-8 shrink-0 rounded-lg after:rounded-lg">
+              <AvatarImage
+                src={sub.logo_url ?? undefined}
+                alt={sub.name}
+                className="rounded-lg object-contain"
+              />
+              <AvatarFallback className="rounded-lg bg-muted text-xs font-semibold text-text-secondary">
+                {sub.name.charAt(0).toUpperCase()}
+              </AvatarFallback>
             </Avatar>
-            <CardTitle className="min-w-0 truncate text-sm">{sub.name}</CardTitle>
+            <CardTitle className="min-w-0 truncate text-sm" title={sub.name}>
+              {sub.name}
+            </CardTitle>
           </div>
-          <div className="flex shrink-0 gap-1">
+          <div className="flex shrink-0 flex-wrap justify-end gap-1">
             {dueSoon && (
               <Badge variant={acknowledged ? "success" : "pending"}>
-                {acknowledged ? t("subscriptions.acknowledged") : formatDueLabel(sub.next_billing_date, t)}
+                {acknowledged
+                  ? t("subscriptions.acknowledged")
+                  : formatDueLabel(sub.next_billing_date, t)}
               </Badge>
             )}
             <Badge
@@ -69,35 +86,68 @@ export default function SubscriptionCard({
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-1.5">
-        <div className="text-lg font-semibold font-variant-numeric tabular-nums">
-          {formatCurrency(sub.price, sub.currency, locale)}
-          {sub.converted_price != null && sub.currency !== baseCurrency && (
-            <span className="ml-1 text-xs font-normal text-muted-foreground">
-              (~{new Intl.NumberFormat(locale, { style: "currency", currency: baseCurrency }).format(sub.converted_price)})
+      <CardContent className="space-y-2.5">
+        <div className="flex items-baseline gap-1.5 font-variant-numeric tabular-nums">
+          <span className="text-xl font-bold tracking-[-0.02em] text-foreground">
+            {formatCurrency(sub.price, sub.currency, locale)}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            / {formatCycle(sub.cycle_count, sub.cycle_unit)}
+          </span>
+        </div>
+        {sub.converted_price != null && sub.currency !== baseCurrency && (
+          <p className="-mt-1.5 font-variant-numeric tabular-nums text-xs text-muted-foreground">
+            ~
+            {new Intl.NumberFormat(locale, {
+              style: "currency",
+              currency: baseCurrency,
+            }).format(sub.converted_price)}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-text-secondary">
+          {sub.category && <span>{sub.category.name}</span>}
+          {sub.category && sub.payment_method && (
+            <span className="text-border-strong" aria-hidden="true">
+              ·
             </span>
           )}
-        </div>
-        <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          {sub.category && <span>{sub.category.name}</span>}
           {sub.payment_method && <span>{sub.payment_method.name}</span>}
-          <span>{formatCycle(sub.cycle_count, sub.cycle_unit)}</span>
           <span
-            title={sub.auto_renew ? t("subscriptions.auto_renew_enabled") : t("subscriptions.auto_renew_disabled")}
-            aria-label={sub.auto_renew ? t("subscriptions.auto_renew_enabled") : t("subscriptions.auto_renew_disabled")}
+            title={
+              sub.auto_renew
+                ? t("subscriptions.auto_renew_enabled")
+                : t("subscriptions.auto_renew_disabled")
+            }
+            aria-label={
+              sub.auto_renew
+                ? t("subscriptions.auto_renew_enabled")
+                : t("subscriptions.auto_renew_disabled")
+            }
             role="img"
             className="inline-flex items-center"
           >
-            <RefreshCw className={`size-3 ${sub.auto_renew ? "text-pending" : "text-muted-foreground/80"}`} />
+            <RefreshCw
+              className={cn(
+                "size-3.5",
+                sub.auto_renew ? "text-primary" : "text-muted-foreground/60"
+              )}
+            />
           </span>
         </div>
-        <div className="text-xs text-muted-foreground">
+
+        <p className="font-variant-numeric tabular-nums text-xs text-muted-foreground">
           {formatNextBillingDate(sub.next_billing_date, locale, t)}
-        </div>
+        </p>
       </CardContent>
 
-      <CardFooter className="gap-2">
-        <Button variant="outline" size="sm" className="flex-1" onClick={() => onEdit(sub)}>
+      <CardFooter className="mt-auto gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          className="flex-1"
+          onClick={() => onEdit(sub)}
+        >
           {t("subscriptions.edit")}
         </Button>
         {canAcknowledge && onAcknowledge && (
@@ -107,12 +157,21 @@ export default function SubscriptionCard({
             className="flex-1"
             onClick={() => onAcknowledge(sub.id)}
           >
-            <CheckCircle2 className="size-4 text-pending" />
+            <CheckCircle2
+              className="size-3.5 text-primary"
+              aria-hidden="true"
+            />
             {t("subscriptions.acknowledge")}
           </Button>
         )}
-        <Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-destructive" onClick={() => onDelete(sub)} aria-label={t("subscriptions.delete")}>
-          <Trash2 className="size-4" />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground hover:text-destructive"
+          onClick={() => onDelete(sub)}
+          aria-label={t("subscriptions.delete")}
+        >
+          <Trash2 className="size-4" aria-hidden="true" />
         </Button>
       </CardFooter>
     </Card>
