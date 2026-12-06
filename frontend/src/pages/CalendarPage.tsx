@@ -1,23 +1,62 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import { listSubscriptions } from "@/api/subscriptions";
-import type { Subscription } from "@/api/types";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import {
-  Popover,
-  PopoverTrigger,
-  PopoverContent,
-} from "@/components/ui/popover";
+  ArrowRight,
+  BellRing,
+  CalendarDays,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  FilterX,
+  Plus,
+} from "lucide-react";
+import { useAuth } from "@/auth-hook";
+import {
+  acknowledgeSubscription,
+  listSubscriptions,
+  unacknowledgeSubscription,
+  updateSubscription,
+} from "@/api/subscriptions";
+import { listCategories } from "@/api/categories";
+import { listPaymentMethods } from "@/api/payment_methods";
+import type {
+  Category,
+  PaymentMethod,
+  Subscription,
+  SubscriptionCreate,
+} from "@/api/types";
+import {
+  filterCalendarSubscriptions,
+  findNextEventMonth,
+  projectMonthEvents,
+  summarizeMonth,
+  toISODate,
+  type CalendarEvent,
+  type CalendarFilters,
+} from "@/lib/calendar";
+import { buildIcsContent, downloadIcsFile } from "@/lib/ics";
+import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/toast-store";
 import { EmptyState, ErrorBanner } from "@/components/StateViews";
-import { ChevronLeft, ChevronRight, CalendarDays, Plus } from "lucide-react";
-import { formatDueLabel, isDueWithin } from "@/lib/due";
-import { formatCurrency } from "@/lib/currencies";
+import SubscriptionForm from "@/components/SubscriptionForm";
+import CalendarToolbar, {
+  type CalendarViewMode,
+} from "@/components/calendar/CalendarToolbar";
+import CalendarAgenda from "@/components/calendar/CalendarAgenda";
+import DayDetailSheet from "@/components/calendar/DayDetailSheet";
 import { cn, isNonAuthError, toastError } from "@/lib/utils";
 
 const MAX_VISIBLE_EVENTS = 2;
 const WEEK_DAYS = 7;
+const VIEW_STORAGE_KEY = "calendar-view-mode";
+
+const DEFAULT_FILTERS: CalendarFilters = {
+  status: "all",
+  category: "all",
+  paymentMethod: "all",
+};
 
 /** Resolve the first day of the week (0 = Sunday, 1 = Monday) for a locale. */
 function getFirstDayOfWeek(locale: string): 0 | 1 {
@@ -33,23 +72,33 @@ function getFirstDayOfWeek(locale: string): 0 | 1 {
   }
 }
 
-function parseISODate(dateStr: string): Date {
-  return new Date(dateStr + "T00:00:00");
-}
-
-function toISODate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-function monthKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-}
-
 function firstOfMonth(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), 1);
+}
+
+function getInitialViewMode(): CalendarViewMode {
+  try {
+    const stored = sessionStorage.getItem(VIEW_STORAGE_KEY);
+    if (stored === "month" || stored === "agenda") return stored;
+  } catch {
+    // sessionStorage unavailable
+  }
+  if (typeof window !== "undefined" && window.innerWidth < 640) {
+    return "agenda";
+  }
+  return "month";
+}
+
+function formatCompactSubtotal(
+  value: number,
+  currency: string,
+  locale: string
+): string {
+  return new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency,
+    maximumFractionDigits: value < 100 && !Number.isInteger(value) ? 2 : 0,
+  }).format(value);
 }
 
 interface CalendarPageProps {
@@ -62,88 +111,98 @@ export default function CalendarPage({
   reminderDays = 3,
 }: CalendarPageProps) {
   const { t, i18n } = useTranslation();
+  const { user } = useAuth();
   const today = useMemo(() => now ?? new Date(), [now]);
+  const baseCurrency = user?.base_currency ?? "CNY";
+  const locale = i18n.language;
 
   const [cursor, setCursor] = useState<Date>(() => firstOfMonth(today));
-  const [subsCache, setSubsCache] = useState<Map<string, Subscription[]>>(
-    () => new Map()
-  );
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const [openDay, setOpenDay] = useState<Date | null>(null);
 
-  const key = monthKey(cursor);
-  const cached = subsCache.get(key);
+  const [viewMode, setViewMode] = useState<CalendarViewMode>(getInitialViewMode);
+  const [filters, setFilters] = useState<CalendarFilters>(DEFAULT_FILTERS);
+  const [selectedDayISO, setSelectedDayISO] = useState<string | null>(null);
+  const [editingSub, setEditingSub] = useState<Subscription | null>(null);
+  const [busySubId, setBusySubId] = useState<number | null>(null);
 
-  const fetchMonth = useCallback(
-    async (monthDate: Date, activeRef: { current: boolean }) => {
-      const k = monthKey(monthDate);
-      setLoading(true);
-      setLoadError(false);
-      try {
-        const subs = await listSubscriptions();
-        if (!activeRef.current) return;
-        setSubsCache((prev) => {
-          const next = new Map(prev);
-          next.set(k, subs);
-          return next;
-        });
-      } catch (err) {
-        if (activeRef.current) {
-          setLoadError(true);
-          if (isNonAuthError(err)) {
-            toastError(err, t);
-          }
-        }
-      } finally {
-        if (activeRef.current) setLoading(false);
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const [subsData, catsData, pmsData] = await Promise.all([
+        listSubscriptions(),
+        listCategories(),
+        listPaymentMethods(),
+      ]);
+      setSubscriptions(subsData);
+      setCategories(catsData);
+      setPaymentMethods(pmsData);
+    } catch (err) {
+      setLoadError(true);
+      if (isNonAuthError(err)) {
+        toastError(err, t);
       }
-    },
-    [t]
-  );
+    } finally {
+      setLoading(false);
+    }
+  }, [t]);
 
   useEffect(() => {
-    if (subsCache.has(key)) {
-      setLoading(false);
-      setLoadError(false);
-      return;
-    }
-    const active = { current: true };
-    void fetchMonth(cursor, active);
-    return () => {
-      active.current = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+    void fetchData();
+  }, [fetchData]);
 
-  const handleRetry = () => {
-    const active = { current: true };
-    void fetchMonth(cursor, active);
+  const handleViewModeChange = (mode: CalendarViewMode) => {
+    setViewMode(mode);
+    try {
+      sessionStorage.setItem(VIEW_STORAGE_KEY, mode);
+    } catch {
+      // sessionStorage unavailable
+    }
   };
 
-  const hasAnySubs = Array.from(subsCache.values()).some(
-    (list) => list.length > 0
+  const hasActiveFilters =
+    filters.status !== "all" ||
+    filters.category !== "all" ||
+    filters.paymentMethod !== "all";
+
+  const resetFilters = () => setFilters(DEFAULT_FILTERS);
+
+  const calendarEligibleSubs = useMemo(
+    () => subscriptions.filter((sub) => sub.status !== "cancelled"),
+    [subscriptions]
   );
 
-  const eventsByDay = useMemo(() => {
-    const map = new Map<string, Subscription[]>();
-    if (!cached) return map;
-    const year = cursor.getFullYear();
-    const month = cursor.getMonth();
-    for (const sub of cached) {
-      if (sub.status !== "active" || !sub.next_billing_date) continue;
-      const next = parseISODate(sub.next_billing_date);
-      if (next.getFullYear() === year && next.getMonth() === month) {
-        const iso = toISODate(next);
-        const list = map.get(iso);
-        if (list) list.push(sub);
-        else map.set(iso, [sub]);
-      }
-    }
-    return map;
-  }, [cached, cursor]);
+  const filteredSubs = useMemo(
+    () => filterCalendarSubscriptions(subscriptions, filters),
+    [subscriptions, filters]
+  );
 
-  const locale = i18n.language;
+  const { events, eventsByDay } = useMemo(
+    () =>
+      projectMonthEvents(
+        filteredSubs,
+        cursor.getFullYear(),
+        cursor.getMonth(),
+        { today, reminderDays, baseCurrency }
+      ),
+    [filteredSubs, cursor, today, reminderDays, baseCurrency]
+  );
+
+  const summary = useMemo(() => summarizeMonth(events), [events]);
+
+  const nextEventMonth = useMemo(() => {
+    if (events.length > 0 || filteredSubs.length === 0) return null;
+    return findNextEventMonth(
+      filteredSubs,
+      cursor.getFullYear(),
+      cursor.getMonth()
+    );
+  }, [events.length, filteredSubs, cursor]);
+
   const firstDay = getFirstDayOfWeek(locale);
 
   const weekdayLabels = useMemo(() => {
@@ -174,30 +233,129 @@ export default function CalendarPage({
     return days;
   }, [cursor, firstDay]);
 
-  const monthLabel = useMemo(
+  const monthFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat(locale, {
         month: "long",
         year: "numeric",
-      }).format(cursor),
-    [locale, cursor]
+      }),
+    [locale]
   );
 
+  const monthLabel = monthFormatter.format(cursor);
+  const nextMonthLabel = nextEventMonth
+    ? monthFormatter.format(
+        new Date(nextEventMonth.year, nextEventMonth.monthIndex, 1)
+      )
+    : null;
+
+  const isCurrentMonth =
+    cursor.getFullYear() === today.getFullYear() &&
+    cursor.getMonth() === today.getMonth();
+
   const goPrev = () => {
-    setOpenDay(null);
+    setSelectedDayISO(null);
     setCursor((c) => new Date(c.getFullYear(), c.getMonth() - 1, 1));
   };
   const goNext = () => {
-    setOpenDay(null);
+    setSelectedDayISO(null);
     setCursor((c) => new Date(c.getFullYear(), c.getMonth() + 1, 1));
   };
   const goToday = () => {
-    setOpenDay(null);
+    setSelectedDayISO(null);
     setCursor(firstOfMonth(today));
+  };
+  const jumpToMonth = (year: number, monthIndex: number) => {
+    setSelectedDayISO(null);
+    setCursor(new Date(year, monthIndex, 1));
+  };
+
+  const replaceSubscription = (updated: Subscription) => {
+    setSubscriptions((prev) =>
+      prev.map((s) => (s.id === updated.id ? updated : s))
+    );
+  };
+
+  const handleUnacknowledge = async (sub: Subscription) => {
+    setBusySubId(sub.id);
+    try {
+      const updated = await unacknowledgeSubscription(sub.id);
+      replaceSubscription(updated);
+      toast({ title: t("dashboard.undoneTitle") });
+    } catch (err) {
+      if (isNonAuthError(err)) {
+        toastError(err, t);
+      }
+    } finally {
+      setBusySubId(null);
+    }
+  };
+
+  const handleAcknowledge = async (sub: Subscription) => {
+    setBusySubId(sub.id);
+    try {
+      const updated = await acknowledgeSubscription(sub.id);
+      replaceSubscription(updated);
+      toast({
+        title: t("dashboard.acknowledgedTitle"),
+        message: t("dashboard.acknowledgedMessage"),
+        action: {
+          label: t("dashboard.acknowledgedAction"),
+          onClick: () => void handleUnacknowledge(updated),
+        },
+      });
+    } catch (err) {
+      if (isNonAuthError(err)) {
+        toastError(err, t);
+      }
+    } finally {
+      setBusySubId(null);
+    }
+  };
+
+  const handleOpenEdit = (sub: Subscription) => {
+    // Close DayDetailSheet before opening SubscriptionForm so two z-40 sheets
+    // never contend on @base-ui/react/dialog focus traps.
+    setSelectedDayISO(null);
+    setEditingSub(sub);
+  };
+
+  const handleUpdateSubscription = async (data: SubscriptionCreate) => {
+    if (!editingSub) return;
+    const updated = await updateSubscription(editingSub.id, data);
+    replaceSubscription(updated);
+    setEditingSub(null);
+    toast({ title: t("calendar.subscriptionUpdated") });
+  };
+
+  const handleExportIcs = () => {
+    const { content, eventCount } = buildIcsContent(filteredSubs, {
+      today,
+      reminderDays,
+      baseCurrency,
+      months: 12,
+    });
+    if (eventCount === 0) {
+      toast({ title: t("calendar.exportEmpty") });
+      return;
+    }
+    const stamp = toISODate(today);
+    downloadIcsFile(content, `subpilot-calendar-${stamp}.ics`);
+    toast({ title: t("calendar.exportSuccess", { count: eventCount }) });
   };
 
   const todayISO = toISODate(today);
-  const monthHasEvents = eventsByDay.size > 0;
+  const selectedDayEvents = selectedDayISO
+    ? (eventsByDay.get(selectedDayISO) ?? [])
+    : [];
+
+  const hasAnyCalendarSubs = calendarEligibleSubs.length > 0;
+  const isFilteredEmpty =
+    !loading &&
+    !loadError &&
+    hasAnyCalendarSubs &&
+    hasActiveFilters &&
+    filteredSubs.length === 0;
 
   return (
     <div className="space-y-6">
@@ -222,7 +380,7 @@ export default function CalendarPage({
               <ChevronLeft className="size-4" aria-hidden="true" />
             </Button>
             <p
-              className="min-w-[128px] px-2 text-center font-heading text-sm font-semibold tabular-nums text-foreground"
+              className="min-w-[136px] px-2 text-center font-heading text-sm font-semibold font-variant-numeric tabular-nums text-foreground"
               aria-live="polite"
             >
               {monthLabel}
@@ -237,7 +395,10 @@ export default function CalendarPage({
             </Button>
           </div>
           <Button variant="outline" size="sm" onClick={goToday}>
-            <CalendarDays className="size-3.5 text-primary" aria-hidden="true" />
+            <CalendarDays
+              className="size-3.5 text-primary"
+              aria-hidden="true"
+            />
             {t("calendar.today")}
           </Button>
         </div>
@@ -247,9 +408,11 @@ export default function CalendarPage({
         <ErrorBanner
           title={t("errors.loadFailed")}
           retryLabel={t("errors.retry")}
-          onRetry={handleRetry}
+          onRetry={() => void fetchData()}
         />
-      ) : !loading && subsCache.size > 0 && !hasAnySubs ? (
+      ) : loading ? (
+        <CalendarSkeleton viewMode={viewMode} label={t("calendar.loadingLabel")} />
+      ) : !hasAnyCalendarSubs ? (
         <EmptyState
           icon={<CalendarDays className="size-6" />}
           title={t("calendar.noSubscriptions")}
@@ -261,142 +424,218 @@ export default function CalendarPage({
             </Button>
           }
         />
-      ) : loading ? (
-        <div
-          className="overflow-hidden rounded-xl border border-border bg-card"
-          role="status"
-          aria-live="polite"
-          aria-label={t("calendar.loadingLabel")}
-        >
-          <div className="grid grid-cols-7 border-b border-border bg-muted/40">
-            {Array.from({ length: 7 }).map((_, i) => (
-              <div key={i} className="flex h-10 items-center justify-center">
-                <div className="h-3 w-7 rounded bg-muted animate-pulse" />
-              </div>
-            ))}
-          </div>
-          <div className="grid grid-cols-7 gap-px bg-border">
-            {Array.from({ length: WEEK_DAYS * 6 }).map((_, i) => (
-              <div
-                key={i}
-                className="h-20 bg-card/70 animate-pulse sm:h-26"
-              />
-            ))}
-          </div>
-        </div>
       ) : (
-        <div role="grid" aria-label={monthLabel} className="space-y-3">
-          <div className="overflow-hidden rounded-xl border border-border bg-card">
-            <div
-              role="row"
-              className="grid grid-cols-7 border-b border-border bg-muted/40"
-            >
-              {weekdayLabels.map((label, i) => (
-                <div
-                  key={i}
-                  role="columnheader"
-                  className="flex h-10 items-center justify-center px-1 text-xs font-medium text-muted-foreground"
-                >
-                  {label}
-                </div>
-              ))}
-            </div>
+        <>
+          <CalendarToolbar
+            summary={summary}
+            baseCurrency={baseCurrency}
+            locale={locale}
+            viewMode={viewMode}
+            onViewModeChange={handleViewModeChange}
+            filters={filters}
+            onFiltersChange={setFilters}
+            onResetFilters={resetFilters}
+            hasActiveFilters={hasActiveFilters}
+            categories={categories}
+            paymentMethods={paymentMethods}
+            onExportIcs={handleExportIcs}
+            exportDisabled={filteredSubs.length === 0}
+          />
 
-            <div className="divide-y divide-border">
-              {Array.from({ length: 6 }).map((_, weekIdx) => (
+          {isFilteredEmpty ? (
+            <EmptyState
+              icon={<FilterX className="size-6" />}
+              title={t("calendar.noMatchTitle")}
+              description={t("calendar.noMatchHint")}
+              action={
+                <Button type="button" variant="outline" onClick={resetFilters}>
+                  {t("calendar.resetFilters")}
+                </Button>
+              }
+            />
+          ) : viewMode === "agenda" ? (
+            events.length > 0 ? (
+              <CalendarAgenda
+                events={events}
+                todayISO={todayISO}
+                today={today}
+                baseCurrency={baseCurrency}
+                locale={locale}
+                onSelectDate={(iso) => setSelectedDayISO(iso)}
+              />
+            ) : (
+              <EmptyMonthCard
+                nextEventMonth={nextEventMonth}
+                nextMonthLabel={nextMonthLabel}
+                isCurrentMonth={isCurrentMonth}
+                onJumpNext={() => {
+                  if (nextEventMonth) {
+                    jumpToMonth(nextEventMonth.year, nextEventMonth.monthIndex);
+                  }
+                }}
+                onBackToday={goToday}
+              />
+            )
+          ) : (
+            <div role="grid" aria-label={monthLabel} className="space-y-3">
+              <div className="overflow-hidden rounded-xl border border-border bg-card">
                 <div
-                  key={weekIdx}
                   role="row"
-                  className="grid grid-cols-7 gap-px bg-border"
+                  className="grid grid-cols-7 border-b border-border bg-muted/40"
                 >
-                  {gridDays
-                    .slice(weekIdx * WEEK_DAYS, weekIdx * WEEK_DAYS + WEEK_DAYS)
-                    .map((day) => {
-                      const iso = toISODate(day);
-                      const inMonth = day.getMonth() === cursor.getMonth();
-                      const isPast = inMonth && iso < todayISO;
-                      const isToday = inMonth && iso === todayISO;
-                      const events = eventsByDay.get(iso) ?? [];
-                      const hasEvents = events.length > 0;
-                      return (
-                        <DayCell
-                          key={iso}
-                          day={day}
-                          inMonth={inMonth}
-                          isPast={isPast}
-                          isToday={isToday}
-                          events={events}
-                          hasEvents={hasEvents}
-                          openDay={openDay}
-                          setOpenDay={setOpenDay}
-                          reminderDays={reminderDays}
-                          today={today}
-                          t={t}
-                          locale={locale}
-                        />
-                      );
-                    })}
+                  {weekdayLabels.map((label, i) => (
+                    <div
+                      key={i}
+                      role="columnheader"
+                      className="flex h-10 items-center justify-center px-1 text-xs font-medium text-muted-foreground"
+                    >
+                      {label}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </div>
 
-          {!loading && !monthHasEvents && cached && cached.length > 0 && (
-            <p className="pt-2 text-center text-sm text-muted-foreground">
-              {t("calendar.noBilling")}
-            </p>
+                <div className="divide-y divide-border">
+                  {Array.from({ length: 6 }).map((_, weekIdx) => (
+                    <div
+                      key={weekIdx}
+                      role="row"
+                      className="grid grid-cols-7 gap-px bg-border"
+                    >
+                      {gridDays
+                        .slice(
+                          weekIdx * WEEK_DAYS,
+                          weekIdx * WEEK_DAYS + WEEK_DAYS
+                        )
+                        .map((day) => {
+                          const iso = toISODate(day);
+                          const inMonth = day.getMonth() === cursor.getMonth();
+                          const isPast = inMonth && iso < todayISO;
+                          const isToday = inMonth && iso === todayISO;
+                          const dayEvents = inMonth
+                            ? (eventsByDay.get(iso) ?? [])
+                            : [];
+                          const dailyActiveTotal = inMonth
+                            ? (summary.dailyActiveTotals.get(iso) ?? 0)
+                            : 0;
+
+                          return (
+                            <DayCell
+                              key={iso}
+                              day={day}
+                              iso={iso}
+                              inMonth={inMonth}
+                              isPast={isPast}
+                              isToday={isToday}
+                              events={dayEvents}
+                              dailyActiveTotal={dailyActiveTotal}
+                              isSelected={selectedDayISO === iso}
+                              onSelect={() => setSelectedDayISO(iso)}
+                              baseCurrency={baseCurrency}
+                              locale={locale}
+                            />
+                          );
+                        })}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {events.length === 0 && (
+                <EmptyMonthCard
+                  compact
+                  nextEventMonth={nextEventMonth}
+                  nextMonthLabel={nextMonthLabel}
+                  isCurrentMonth={isCurrentMonth}
+                  onJumpNext={() => {
+                    if (nextEventMonth) {
+                      jumpToMonth(
+                        nextEventMonth.year,
+                        nextEventMonth.monthIndex
+                      );
+                    }
+                  }}
+                  onBackToday={goToday}
+                />
+              )}
+            </div>
           )}
-        </div>
+        </>
       )}
+
+      <DayDetailSheet
+        open={selectedDayISO !== null && selectedDayEvents.length > 0}
+        onOpenChange={(open) => {
+          if (!open) setSelectedDayISO(null);
+        }}
+        isoDate={selectedDayISO}
+        events={selectedDayEvents}
+        today={today}
+        baseCurrency={baseCurrency}
+        locale={locale}
+        busySubId={busySubId}
+        onAcknowledge={(sub) => void handleAcknowledge(sub)}
+        onUnacknowledge={(sub) => void handleUnacknowledge(sub)}
+        onEdit={handleOpenEdit}
+      />
+
+      <SubscriptionForm
+        key={editingSub ? `cal-edit-${editingSub.id}` : "cal-edit-closed"}
+        open={editingSub !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingSub(null);
+        }}
+        subscription={editingSub}
+        onSubmit={handleUpdateSubscription}
+      />
     </div>
   );
 }
 
 function DayCell({
   day,
+  iso,
   inMonth,
   isPast,
   isToday,
   events,
-  hasEvents,
-  openDay,
-  setOpenDay,
-  reminderDays,
-  today,
-  t,
+  dailyActiveTotal,
+  isSelected,
+  onSelect,
+  baseCurrency,
   locale,
 }: {
   day: Date;
+  iso: string;
   inMonth: boolean;
   isPast: boolean;
   isToday: boolean;
-  events: Subscription[];
-  hasEvents: boolean;
-  openDay: Date | null;
-  setOpenDay: (d: Date | null) => void;
-  reminderDays: number;
-  today: Date;
-  t: (key: string, options?: Record<string, unknown>) => string;
+  events: CalendarEvent[];
+  dailyActiveTotal: number;
+  isSelected: boolean;
+  onSelect: () => void;
+  baseCurrency: string;
   locale: string;
 }) {
-  const iso = toISODate(day);
-  const isOpen = openDay && toISODate(openDay) === iso;
-
+  const { t } = useTranslation();
+  const hasEvents = events.length > 0;
   const visibleEvents = events.slice(0, MAX_VISIBLE_EVENTS);
   const hiddenCount = events.length - visibleEvents.length;
   const triggerLabel = String(day.getDate());
-  const hasDueSoon = events.some((sub) =>
-    isDueWithin(sub.next_billing_date, reminderDays, today)
+
+  const hasUrgent = events.some(
+    (ev) => ev.state === "dueSoon" || ev.state === "trial"
   );
+  const allAcknowledged =
+    hasEvents && events.every((ev) => ev.state === "acknowledged");
 
   const numberSpan = isToday ? (
-    <span className="inline-flex size-6 items-center justify-center rounded-full bg-primary font-variant-numeric tabular-nums text-xs font-semibold text-primary-foreground">
+    <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-primary font-variant-numeric tabular-nums text-xs font-semibold text-primary-foreground">
       {triggerLabel}
     </span>
   ) : (
     <span
       className={cn(
-        "inline-flex h-6 items-center font-variant-numeric tabular-nums text-sm font-medium",
+        "inline-flex h-6 shrink-0 items-center font-variant-numeric tabular-nums text-sm font-medium",
         !inMonth
           ? "text-muted-foreground/45"
           : isPast
@@ -409,148 +648,221 @@ function DayCell({
   );
 
   const cellBase = cn(
-    "relative flex min-h-18 flex-col p-1.5 text-left align-top transition-colors sm:min-h-26 sm:p-2",
-    inMonth ? "bg-card" : "bg-muted/25"
+    "relative flex min-h-18 flex-col p-1.5 text-left align-top transition-colors duration-150 sm:min-h-28 sm:p-2",
+    inMonth ? "bg-card" : "bg-background/85"
   );
 
   if (!hasEvents) {
     return (
-      <div role="gridcell" className={cellBase} aria-disabled={!inMonth}>
+      <div
+        role="gridcell"
+        data-date={iso}
+        className={cellBase}
+        aria-disabled={!inMonth}
+      >
         {numberSpan}
       </div>
     );
   }
 
   return (
-    <Popover
-      open={!!isOpen}
-      onOpenChange={(open) => setOpenDay(open ? day : null)}
+    <button
+      type="button"
+      role="gridcell"
+      data-date={iso}
+      onClick={onSelect}
+      aria-pressed={isSelected}
+      aria-label={t("calendar.dayEvents", {
+        count: events.length,
+        date: triggerLabel,
+      })}
+      className={cn(
+        cellBase,
+        "w-full min-w-0 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+        isSelected && "bg-muted/60 outline-2 outline-offset-[-2px] outline-ring"
+      )}
     >
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            className={cn(
-              cellBase,
-              "w-full min-w-0 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
-              isOpen && "bg-muted/60 outline-2 outline-offset-[-2px] outline-ring"
-            )}
-            aria-pressed={!!isOpen}
-            aria-label={t("calendar.dayEvents", {
-              count: events.length,
-              date: triggerLabel,
-            })}
-          />
-        }
-      >
-        <div className="flex items-center justify-between gap-1">
-          {numberSpan}
-          {/* Compact mobile indicator (< 640px) so 7-column grid stays readable at 400px */}
+      <div className="flex w-full min-w-0 items-center justify-between gap-1">
+        {numberSpan}
+
+        {/* Compact desktop daily subtotal (>= 640px) */}
+        {dailyActiveTotal > 0 && (
           <span
-            className={cn(
-              "inline-flex size-2 rounded-full sm:hidden",
-              hasDueSoon ? "bg-pending" : "bg-primary"
-            )}
-            aria-hidden="true"
-          />
-        </div>
+            className="hidden min-w-0 truncate text-xs font-semibold font-variant-numeric tabular-nums text-text-secondary sm:inline"
+            title={formatCompactSubtotal(dailyActiveTotal, baseCurrency, locale)}
+          >
+            {formatCompactSubtotal(dailyActiveTotal, baseCurrency, locale)}
+          </span>
+        )}
 
-        {/* Mobile count badge */}
-        <span className="mt-1 font-variant-numeric tabular-nums text-xs font-medium text-text-secondary sm:hidden">
-          {events.length}
-        </span>
-
-        {/* Desktop event labels (>= 640px) — 12px readable floor */}
-        <div className="mt-1.5 hidden min-w-0 flex-col gap-1 sm:flex">
-          {visibleEvents.map((sub) => (
-            <EventMarker
-              key={sub.id}
-              sub={sub}
-              isDueSoon={isDueWithin(sub.next_billing_date, reminderDays, today)}
-            />
-          ))}
-          {hiddenCount > 0 && (
-            <span className="truncate px-1 text-xs font-medium text-muted-foreground">
-              {t("calendar.more", { count: hiddenCount })}
-            </span>
+        {/* Mobile indicator dot (< 640px) */}
+        <span
+          className={cn(
+            "inline-flex size-2 shrink-0 rounded-full sm:hidden",
+            hasUrgent
+              ? "bg-pending"
+              : allAcknowledged
+                ? "bg-success"
+                : "bg-primary"
           )}
-        </div>
-      </PopoverTrigger>
-      <PopoverContent align="start" sideOffset={4}>
-        <DayPopover day={day} events={events} t={t} locale={locale} />
-      </PopoverContent>
-    </Popover>
+          aria-hidden="true"
+        />
+      </div>
+
+      {/* Mobile count (< 640px) */}
+      <span className="mt-1 font-variant-numeric tabular-nums text-xs font-medium text-text-secondary sm:hidden">
+        {events.length}
+      </span>
+
+      {/* Desktop event pills (>= 640px, strict 12px floor) */}
+      <div className="mt-1.5 hidden w-full min-w-0 flex-col gap-1 sm:flex">
+        {visibleEvents.map((ev) => (
+          <EventPill key={ev.id} event={ev} />
+        ))}
+        {hiddenCount > 0 && (
+          <span className="truncate px-1 text-xs font-medium text-muted-foreground">
+            {t("calendar.more", { count: hiddenCount })}
+          </span>
+        )}
+      </div>
+    </button>
   );
 }
 
-function EventMarker({
-  sub,
-  isDueSoon,
-}: {
-  sub: Subscription;
-  isDueSoon: boolean;
-}) {
+function EventPill({ event }: { event: CalendarEvent }) {
+  const { state, subscription } = event;
+
+  const toneClass =
+    state === "acknowledged"
+      ? "border-success-border bg-success-surface text-success"
+      : state === "dueSoon"
+        ? "border-pending-border bg-pending-surface text-pending"
+        : state === "trial"
+          ? "border-dashed border-pending-border bg-pending-surface text-pending"
+          : "border-primary/20 bg-primary-subtle text-primary";
+
   return (
     <span
       className={cn(
-        "block truncate rounded-md border px-1.5 py-0.5 text-xs font-medium leading-tight",
-        isDueSoon
-          ? "border-pending-border bg-pending-surface text-pending"
-          : "border-primary/20 bg-primary-subtle text-primary"
+        "flex w-full min-w-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs font-medium leading-tight",
+        toneClass
       )}
-      title={sub.name}
+      title={subscription.name}
     >
-      {sub.name}
+      {state === "acknowledged" && (
+        <CheckCircle2 className="size-3 shrink-0" aria-hidden="true" />
+      )}
+      {state === "dueSoon" && (
+        <BellRing className="size-3 shrink-0" aria-hidden="true" />
+      )}
+      {state === "trial" && (
+        <Clock className="size-3 shrink-0" aria-hidden="true" />
+      )}
+      <span className="min-w-0 truncate">{subscription.name}</span>
     </span>
   );
 }
 
-function DayPopover({
-  day,
-  events,
-  t,
-  locale,
+function EmptyMonthCard({
+  compact = false,
+  nextEventMonth,
+  nextMonthLabel,
+  isCurrentMonth,
+  onJumpNext,
+  onBackToday,
 }: {
-  day: Date;
-  events: Subscription[];
-  t: (key: string, options?: Record<string, unknown>) => string;
-  locale: string;
+  compact?: boolean;
+  nextEventMonth: { year: number; monthIndex: number } | null;
+  nextMonthLabel: string | null;
+  isCurrentMonth: boolean;
+  onJumpNext: () => void;
+  onBackToday: () => void;
 }) {
-  const dateLabel = new Intl.DateTimeFormat(locale, {
-    month: "short",
-    day: "numeric",
-  }).format(day);
+  const { t } = useTranslation();
 
   return (
-    <div className="flex flex-col gap-2.5">
-      <p className="text-xs font-semibold tracking-wide text-muted-foreground">
-        {dateLabel}
-      </p>
-      <ul className="flex flex-col gap-2.5" role="list">
-        {events.map((sub) => (
-          <li
-            key={sub.id}
-            className="flex flex-col gap-1.5 border-b border-border/70 pb-2.5 last:border-b-0 last:pb-0"
-          >
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="truncate font-medium text-foreground">
-                {sub.name}
-              </span>
-              <span className="shrink-0 font-variant-numeric tabular-nums font-semibold text-foreground">
-                {formatCurrency(sub.price, sub.currency, locale)}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {sub.category && (
-                <Badge variant="secondary">{sub.category.name}</Badge>
-              )}
-              <Badge variant="pending">
-                {formatDueLabel(sub.next_billing_date, t)}
-              </Badge>
-            </div>
-          </li>
-        ))}
-      </ul>
+    <div
+      className={cn(
+        "flex flex-col items-center justify-center gap-3 rounded-xl border border-border bg-card text-center",
+        compact ? "px-4 py-4 sm:flex-row sm:justify-between sm:text-left" : "px-6 py-12"
+      )}
+    >
+      <div className="space-y-0.5">
+        <p className="text-sm font-medium text-foreground">
+          {t("calendar.noBilling")}
+        </p>
+        {!compact && (
+          <p className="text-xs text-muted-foreground">
+            {t("calendar.noBillingHint")}
+          </p>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {nextEventMonth && nextMonthLabel && (
+          <Button type="button" variant="outline" size="sm" onClick={onJumpNext}>
+            <span>{t("calendar.jumpToNext", { month: nextMonthLabel })}</span>
+            <ArrowRight className="size-3.5 text-primary" aria-hidden="true" />
+          </Button>
+        )}
+        {!isCurrentMonth && (
+          <Button type="button" variant="ghost" size="sm" onClick={onBackToday}>
+            {t("calendar.backToCurrentMonth")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CalendarSkeleton({
+  viewMode,
+  label,
+}: {
+  viewMode: CalendarViewMode;
+  label: string;
+}) {
+  return (
+    <div
+      className="space-y-4"
+      role="status"
+      aria-live="polite"
+      aria-label={label}
+    >
+      <div className="h-[88px] rounded-xl border border-border bg-card animate-pulse" />
+      <div className="flex flex-wrap gap-2">
+        <div className="h-8 w-[140px] rounded-lg bg-card border border-border animate-pulse" />
+        <div className="h-8 w-[152px] rounded-lg bg-card border border-border animate-pulse" />
+        <div className="h-8 w-[156px] rounded-lg bg-card border border-border animate-pulse" />
+      </div>
+      {viewMode === "agenda" ? (
+        <div className="space-y-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div
+              key={i}
+              className="h-28 rounded-xl border border-border bg-card animate-pulse"
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
+          <div className="grid grid-cols-7 border-b border-border bg-muted/40">
+            {Array.from({ length: 7 }).map((_, i) => (
+              <div key={i} className="flex h-10 items-center justify-center">
+                <div className="h-3 w-7 rounded bg-muted animate-pulse" />
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7 gap-px bg-border">
+            {Array.from({ length: WEEK_DAYS * 6 }).map((_, i) => (
+              <div
+                key={i}
+                className="h-20 bg-card/70 animate-pulse sm:h-28"
+              />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
