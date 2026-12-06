@@ -1,13 +1,14 @@
 import { useState, type FormEvent as ReactFormEvent } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { AlertCircle } from "lucide-react";
 import { useAuth } from "@/auth-hook";
 import { register } from "@/api/auth";
 import { normalizeLocale } from "@/i18n";
+import AuthShell from "@/components/AuthShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ShieldCheck } from "lucide-react";
 
 const ERROR_KEY_MAP: Record<string, string> = {
   "Invalid credentials": "errors.invalidCredentials",
@@ -23,6 +24,7 @@ export default function RegisterPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const { setTokens } = useAuth();
   const navigate = useNavigate();
 
@@ -39,6 +41,7 @@ export default function RegisterPage() {
       return;
     }
 
+    setSubmitting(true);
     try {
       // Seed user.locale from the language already shown on this page so the
       // post-register getMe() → changeLanguage() path does not flip to English.
@@ -51,88 +54,87 @@ export default function RegisterPage() {
           ?.detail ?? "Registration failed";
       const key = ERROR_KEY_MAP[detail];
       setError(key ? t(key) : t("auth.registrationFailed"));
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-    <div className="grid min-h-screen grid-cols-1 lg:grid-cols-2">
-      {/* Brand panel — same as Login, mirrored identity. */}
-      <aside className="relative hidden flex-col justify-between bg-primary p-10 text-primary-foreground lg:flex">
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="size-6 text-primary-foreground" aria-hidden="true" />
-          <span className="font-heading text-lg font-semibold">
-            {t("layout.appName")}
-          </span>
-        </div>
-        <div className="max-w-sm">
-          <h2 className="font-heading text-3xl font-bold leading-tight tracking-[-0.01em]">
-            {t("auth.brandHeadline")}
-          </h2>
-          <p className="mt-3 text-sm text-primary-foreground/80">
-            {t("auth.brandBody")}
-          </p>
-        </div>
-        <p className="text-xs text-primary-foreground/80">
-          {t("auth.brandFooter")}
-        </p>
-      </aside>
+    <AuthShell
+      title={t("auth.createAccount")}
+      subtitle={t("auth.createAccountSubtitle")}
+    >
+      <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+        {error && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-destructive-border bg-destructive-surface px-3.5 py-2.5 text-sm text-destructive"
+          >
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
 
-      {/* Form panel */}
-      <div className="flex items-center justify-center p-6">
-        <div className="w-full max-w-sm">
-          <h1 className="font-heading text-2xl font-bold leading-tight tracking-[-0.01em]">
-            {t("auth.createAccount")}
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t("auth.createAccountSubtitle")}
-          </p>
-          <form onSubmit={handleSubmit} className="mt-6 flex flex-col gap-4">
-            {error && (
-              <p className="text-sm text-destructive" role="alert">
-                {error}
-              </p>
-            )}
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="email">{t("auth.email")}</Label>
-              <Input
-                id="email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="password">{t("auth.password")}</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                minLength={8}
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="confirm-password">{t("auth.confirmPassword")}</Label>
-              <Input
-                id="confirm-password"
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                required
-              />
-            </div>
-            <Button type="submit">{t("auth.createAccountButton")}</Button>
-            <p className="text-center text-sm text-muted-foreground">
-              {t("auth.hasAccount")}{" "}
-              <Link to="/login" className="text-pending underline underline-offset-4">
-                {t("auth.signInButton")}
-              </Link>
-            </p>
-          </form>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="email" className="text-text-secondary">
+            {t("auth.email")}
+          </Label>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="h-10"
+            required
+          />
         </div>
-      </div>
-    </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="password" className="text-text-secondary">
+            {t("auth.password")}
+          </Label>
+          <Input
+            id="password"
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="h-10"
+            required
+            minLength={8}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="confirm-password" className="text-text-secondary">
+            {t("auth.confirmPassword")}
+          </Label>
+          <Input
+            id="confirm-password"
+            type="password"
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            className="h-10"
+            required
+          />
+        </div>
+
+        <Button type="submit" size="lg" disabled={submitting} className="mt-1 w-full">
+          {submitting ? t("auth.creatingAccount") : t("auth.createAccountButton")}
+        </Button>
+
+        <p className="text-center text-sm text-muted-foreground">
+          {t("auth.hasAccount")}{" "}
+          <Link
+            to="/login"
+            className="font-medium text-primary underline underline-offset-4 hover:text-primary-hover"
+          >
+            {t("auth.signInButton")}
+          </Link>
+        </p>
+      </form>
+    </AuthShell>
   );
 }

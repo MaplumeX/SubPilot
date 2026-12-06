@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { useAuth } from "@/auth-hook";
 import { getStats, getForecast } from "@/api/subscriptions";
 import type {
@@ -8,7 +9,13 @@ import type {
   MonthlyForecast,
 } from "@/api/types";
 import { isNonAuthError, toastError } from "@/lib/utils";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import {
   PieChart,
   Pie,
@@ -19,12 +26,13 @@ import {
   Bar,
   XAxis,
   YAxis,
+  CartesianGrid,
   Cell,
 } from "recharts";
 import type { PieSectorShapeProps } from "recharts";
-import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { BarChart3 } from "lucide-react";
+import { EmptyState, ErrorBanner } from "@/components/StateViews";
+import { BarChart3, Plus } from "lucide-react";
 
 const COLORS = [
   "var(--chart-1)",
@@ -66,14 +74,22 @@ export default function StatisticsPage() {
   const { user } = useAuth();
   const [stats, setStats] = useState<SubscriptionStats | null>(null);
   const [forecast, setForecast] = useState<SubscriptionForecast | null>(null);
-  const [selectedYearMonth, setSelectedYearMonth] = useState<string | null>(null);
+  const [selectedYearMonth, setSelectedYearMonth] = useState<string | null>(
+    null
+  );
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   const baseCurrency =
-    forecast?.base_currency ?? stats?.base_currency ?? user?.base_currency ?? "CNY";
+    forecast?.base_currency ??
+    stats?.base_currency ??
+    user?.base_currency ??
+    "CNY";
   const locale = i18n.language;
 
   const fetchData = useCallback(async () => {
+    setLoading(true);
+    setLoadError(false);
     try {
       const [statsData, forecastData] = await Promise.all([
         getStats(),
@@ -82,7 +98,7 @@ export default function StatisticsPage() {
       setStats(statsData);
       setForecast(forecastData);
     } catch (err) {
-      // 401 handled by interceptor; surface all other failures.
+      setLoadError(true);
       if (isNonAuthError(err)) {
         toastError(err, t);
       }
@@ -97,7 +113,6 @@ export default function StatisticsPage() {
 
   const hasData = stats != null && stats.count > 0;
 
-  // Category distribution data — answers "where does my money go"
   const categoryData: CategoryData[] = stats
     ? Object.entries(stats.by_category).map(([name, value]) => ({
         name: name || t("statistics.category"),
@@ -105,10 +120,12 @@ export default function StatisticsPage() {
       }))
     : [];
 
-  // Top 5 subscriptions — answers "which ones cost the most"
+  const categoryTotal = categoryData.reduce((s, c) => s + c.value, 0);
+
   const topSubs: TopSubData[] = (stats?.monthly_prices ?? [])
     .slice(0, 5)
     .map((s) => ({ name: s.name, cost: s.amount }));
+  const maxTopCost = topSubs.reduce((m, s) => Math.max(m, s.cost), 0);
 
   const chartMonths: ChartMonth[] =
     forecast?.months.map((m) => ({
@@ -119,7 +136,8 @@ export default function StatisticsPage() {
 
   const selectedMonth: MonthlyForecast | null =
     forecast && selectedYearMonth
-      ? (forecast.months.find((m) => m.year_month === selectedYearMonth) ?? null)
+      ? (forecast.months.find((m) => m.year_month === selectedYearMonth) ??
+        null)
       : null;
 
   const fmt = (value: number) =>
@@ -135,296 +153,359 @@ export default function StatisticsPage() {
       day: "numeric",
     });
 
-  if (loading) {
-    return (
-      <div className="space-y-6" role="status" aria-live="polite">
-        <h2 className="font-heading text-2xl font-bold leading-tight tracking-[-0.01em]">
-          {t("statistics.title")}
-        </h2>
-        <div className="h-72 rounded-xl bg-muted/40 animate-pulse" />
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <div className="h-64 rounded-xl bg-muted/40 animate-pulse" />
-          <div className="h-64 rounded-xl bg-muted/40 animate-pulse" />
-        </div>
-      </div>
-    );
-  }
-
-  if (!hasData) {
-    return (
-      <div className="space-y-6">
-        <h2 className="font-heading text-2xl font-bold leading-tight tracking-[-0.01em]">
-          {t("statistics.title")}
-        </h2>
-        <Card className="ring-foreground/10">
-          <CardContent className="flex flex-col items-center gap-3 py-16 text-center">
-            <div className="flex size-12 items-center justify-center rounded-full bg-muted">
-              <BarChart3 className="size-6 text-muted-foreground" aria-hidden="true" />
-            </div>
-            <p className="font-medium">{t("statistics.noData")}</p>
-            <p className="text-sm text-muted-foreground">{t("statistics.addFirst")}</p>
-            <Button render={<Link to="/subscriptions" />}>
-              {t("subscriptions.addSubscription")}
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-6 [&_.recharts-text]:fill-muted-foreground [&_.recharts-pie-label-text]:fill-foreground">
-      <h2 className="font-heading text-2xl font-bold leading-tight tracking-[-0.01em]">
-        {t("statistics.title")}
-      </h2>
-      <p className="mt-1 text-sm text-muted-foreground">{t("statistics.subtitle")}</p>
+      <header>
+        <h1 className="font-heading text-2xl font-bold leading-tight tracking-[-0.02em] text-foreground">
+          {t("statistics.title")}
+        </h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t("statistics.subtitle")}
+        </p>
+      </header>
 
-      {/* 12-month cashflow forecast */}
-      {forecast && (
-        <Card className="transition-shadow hover:shadow-ambient-low">
-          <CardHeader>
-            <CardTitle>{t("statistics.monthlyForecast")}</CardTitle>
-            <p className="text-sm text-muted-foreground">
-              {t("statistics.monthlyForecastSubtitle")}
-            </p>
-          </CardHeader>
-          <CardContent>
-            {chartMonths.length > 0 ? (
-              <>
-                <ResponsiveContainer width="100%" height={280}>
-                  <BarChart
-                    data={chartMonths}
-                    margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
-                  >
-                    <XAxis
-                      dataKey="label"
-                      tickLine={false}
-                      axisLine={false}
-                      fontSize={12}
-                    />
-                    <YAxis
-                      tickLine={false}
-                      axisLine={false}
-                      fontSize={12}
-                      width={56}
-                      tickFormatter={(v: number) =>
-                        new Intl.NumberFormat(locale, {
-                          notation: "compact",
-                          maximumFractionDigits: 1,
-                        }).format(v)
-                      }
-                    />
-                    <Tooltip
-                      formatter={(value) => fmt(Number(value))}
-                      labelFormatter={(_, payload) => {
-                        const item = payload?.[0]?.payload as ChartMonth | undefined;
-                        return item?.label ?? "";
-                      }}
-                      contentStyle={{
-                        backgroundColor: "var(--popover)",
-                        border: "1px solid var(--border)",
-                        borderRadius: "var(--radius)",
-                        color: "var(--popover-foreground)",
-                      }}
-                      itemStyle={{
-                        color: "var(--popover-foreground)",
-                      }}
-                      labelStyle={{
-                        color: "var(--foreground)",
-                      }}
-                      cursor={{ fill: "var(--muted)", opacity: 0.35 }}
-                    />
-                    <Bar
-                      dataKey="total"
-                      radius={[4, 4, 0, 0]}
-                      cursor="pointer"
-                      onClick={(data) => {
-                        const payload = data?.payload as ChartMonth | undefined;
-                        const ym = payload?.year_month;
-                        if (!ym) return;
-                        setSelectedYearMonth((prev) => (prev === ym ? null : ym));
-                      }}
-                    >
-                      {chartMonths.map((m) => (
-                        <Cell
-                          key={m.year_month}
-                          fill={
-                            selectedYearMonth === m.year_month
-                              ? "var(--primary)"
-                              : "var(--chart-1)"
+      {loading ? (
+        <div
+          className="space-y-5"
+          role="status"
+          aria-live="polite"
+          aria-label={t("statistics.loading")}
+        >
+          <div className="h-80 rounded-xl border border-border bg-card/70 animate-pulse" />
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <div className="h-72 rounded-xl border border-border bg-card/70 animate-pulse" />
+            <div className="h-72 rounded-xl border border-border bg-card/70 animate-pulse" />
+          </div>
+        </div>
+      ) : loadError ? (
+        <ErrorBanner
+          title={t("errors.loadFailed")}
+          retryLabel={t("errors.retry")}
+          onRetry={() => void fetchData()}
+        />
+      ) : !hasData ? (
+        <EmptyState
+          icon={<BarChart3 className="size-6" />}
+          title={t("statistics.noData")}
+          description={t("statistics.addFirst")}
+          action={
+            <Button render={<Link to="/subscriptions" />}>
+              <Plus className="size-4" aria-hidden="true" />
+              {t("subscriptions.addSubscription")}
+            </Button>
+          }
+        />
+      ) : (
+        <>
+          {/* 12-month cashflow forecast */}
+          {forecast && (
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("statistics.monthlyForecast")}</CardTitle>
+                <CardDescription>
+                  {t("statistics.monthlyForecastSubtitle")}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {chartMonths.length > 0 ? (
+                  <>
+                    <ResponsiveContainer width="100%" height={280}>
+                      <BarChart
+                        data={chartMonths}
+                        margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                      >
+                        <CartesianGrid
+                          vertical={false}
+                          stroke="var(--border)"
+                          strokeDasharray="3 3"
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tickLine={false}
+                          axisLine={false}
+                          fontSize={12}
+                        />
+                        <YAxis
+                          tickLine={false}
+                          axisLine={false}
+                          fontSize={12}
+                          width={56}
+                          tickFormatter={(v: number) =>
+                            new Intl.NumberFormat(locale, {
+                              notation: "compact",
+                              maximumFractionDigits: 1,
+                            }).format(v)
                           }
                         />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
+                        <Tooltip
+                          formatter={(value) => fmt(Number(value))}
+                          labelFormatter={(_, payload) => {
+                            const item = payload?.[0]?.payload as
+                              | ChartMonth
+                              | undefined;
+                            return item?.label ?? "";
+                          }}
+                          contentStyle={{
+                            backgroundColor: "var(--popover)",
+                            border: "1px solid var(--border)",
+                            borderRadius: "var(--radius)",
+                            color: "var(--popover-foreground)",
+                          }}
+                          itemStyle={{
+                            color: "var(--popover-foreground)",
+                          }}
+                          labelStyle={{
+                            color: "var(--foreground)",
+                            fontWeight: 600,
+                          }}
+                          cursor={{ fill: "var(--muted)", opacity: 0.45 }}
+                        />
+                        <Bar
+                          dataKey="total"
+                          radius={[6, 6, 0, 0]}
+                          cursor="pointer"
+                          onClick={(data) => {
+                            const payload = data?.payload as
+                              | ChartMonth
+                              | undefined;
+                            const ym = payload?.year_month;
+                            if (!ym) return;
+                            setSelectedYearMonth((prev) =>
+                              prev === ym ? null : ym
+                            );
+                          }}
+                        >
+                          {chartMonths.map((m) => {
+                            const isSelected =
+                              selectedYearMonth === m.year_month;
+                            return (
+                              <Cell
+                                key={m.year_month}
+                                fill={
+                                  isSelected
+                                    ? "var(--primary-hover)"
+                                    : "var(--chart-1)"
+                                }
+                                fillOpacity={
+                                  selectedYearMonth && !isSelected ? 0.35 : 1
+                                }
+                              />
+                            );
+                          })}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
 
-                {!selectedMonth && (
-                  <p className="mt-3 text-center text-sm text-muted-foreground">
-                    {t("statistics.forecastClickHint")}
+                    {!selectedMonth && (
+                      <p className="mt-3 text-center text-xs text-muted-foreground">
+                        {t("statistics.forecastClickHint")}
+                      </p>
+                    )}
+
+                    {selectedMonth && (
+                      <div className="mt-5 space-y-3 border-t border-border pt-4">
+                        <div className="flex items-baseline justify-between gap-4">
+                          <h3 className="font-heading text-sm font-semibold text-foreground">
+                            {t("statistics.forecastDetailTitle", {
+                              month: formatYearMonthLabel(
+                                selectedMonth.year_month,
+                                locale
+                              ),
+                            })}
+                          </h3>
+                          <span className="font-variant-numeric tabular-nums text-sm font-semibold text-foreground">
+                            {fmt(selectedMonth.total)}
+                          </span>
+                        </div>
+                        {selectedMonth.items.length === 0 ? (
+                          <p className="py-4 text-center text-sm text-muted-foreground">
+                            {t("statistics.forecastEmptyMonth")}
+                          </p>
+                        ) : (
+                          <ul className="divide-y divide-border rounded-lg border border-border bg-muted/25">
+                            {selectedMonth.items.map((item, idx) => (
+                              <li
+                                key={`${item.subscription_id}-${item.billing_date}-${idx}`}
+                                className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate font-medium text-foreground">
+                                    {item.name}
+                                  </p>
+                                  <p className="font-variant-numeric tabular-nums text-xs text-muted-foreground">
+                                    {fmtDate(item.billing_date)}
+                                  </p>
+                                </div>
+                                <span className="shrink-0 font-variant-numeric tabular-nums font-semibold text-foreground">
+                                  {fmt(item.amount)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="py-12 text-center text-sm text-muted-foreground">
+                    {t("statistics.noData")}
                   </p>
                 )}
+              </CardContent>
+            </Card>
+          )}
 
-                {selectedMonth && (
-                  <div className="mt-4 space-y-3 border-t pt-4">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-medium">
-                        {t("statistics.forecastDetailTitle", {
-                          month: formatYearMonthLabel(
-                            selectedMonth.year_month,
-                            locale
-                          ),
-                        })}
-                      </h3>
-                      <span className="font-variant-numeric tabular-nums text-sm font-semibold">
-                        {fmt(selectedMonth.total)}
-                      </span>
-                    </div>
-                    {selectedMonth.items.length === 0 ? (
-                      <p className="py-4 text-center text-sm text-muted-foreground">
-                        {t("statistics.forecastEmptyMonth")}
-                      </p>
-                    ) : (
-                      <ul className="space-y-2">
-                        {selectedMonth.items.map((item, idx) => (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            {/* Category Distribution */}
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("statistics.categoryDistribution")}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {categoryData.length > 0 ? (
+                  <>
+                    <ResponsiveContainer width="100%" height={260}>
+                      <PieChart>
+                        <Pie
+                          data={categoryData}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={64}
+                          outerRadius={100}
+                          paddingAngle={2}
+                          dataKey="value"
+                          nameKey="name"
+                          shape={(props: PieSectorShapeProps, index: number) => (
+                            <Sector
+                              {...props}
+                              fill={COLORS[index % COLORS.length]}
+                              stroke="var(--card)"
+                              strokeWidth={2}
+                            />
+                          )}
+                        />
+                        <Tooltip
+                          formatter={(value) => fmt(Number(value))}
+                          contentStyle={{
+                            backgroundColor: "var(--popover)",
+                            border: "1px solid var(--border)",
+                            borderRadius: "var(--radius)",
+                            color: "var(--popover-foreground)",
+                          }}
+                          itemStyle={{
+                            color: "var(--popover-foreground)",
+                          }}
+                          labelStyle={{
+                            color: "var(--foreground)",
+                          }}
+                        />
+                      </PieChart>
+                    </ResponsiveContainer>
+
+                    <ul className="mt-4 divide-y divide-border/70">
+                      {categoryData.map((cat, i) => {
+                        const pct =
+                          categoryTotal > 0
+                            ? (cat.value / categoryTotal) * 100
+                            : 0;
+                        return (
                           <li
-                            key={`${item.subscription_id}-${item.billing_date}-${idx}`}
-                            className="flex items-center justify-between rounded-lg border p-3 text-sm"
+                            key={cat.name}
+                            className="flex items-center justify-between gap-3 py-2 text-sm first:pt-0 last:pb-0"
                           >
-                            <div className="min-w-0">
-                              <p className="truncate font-medium">{item.name}</p>
-                              <p className="text-muted-foreground">
-                                {fmtDate(item.billing_date)}
-                              </p>
-                            </div>
-                            <span className="ml-3 shrink-0 font-variant-numeric tabular-nums font-semibold">
-                              {fmt(item.amount)}
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              <span
+                                className="size-2.5 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: COLORS[i % COLORS.length],
+                                }}
+                                aria-hidden="true"
+                              />
+                              <span
+                                className="truncate text-foreground"
+                                title={cat.name}
+                              >
+                                {cat.name}
+                              </span>
+                            </span>
+                            <span className="shrink-0 font-variant-numeric tabular-nums text-text-secondary">
+                              <span className="text-muted-foreground">
+                                {pct.toFixed(0)}%
+                              </span>
+                              <span className="mx-1.5 text-border-strong">
+                                ·
+                              </span>
+                              <span className="font-medium text-foreground">
+                                {fmt(cat.value)}
+                              </span>
                             </span>
                           </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+                        );
+                      })}
+                    </ul>
+                  </>
+                ) : (
+                  <p className="py-12 text-center text-sm text-muted-foreground">
+                    {t("statistics.noData")}
+                  </p>
                 )}
-              </>
-            ) : (
-              <p className="py-12 text-center text-muted-foreground">
-                {t("statistics.noData")}
-              </p>
-            )}
-          </CardContent>
-        </Card>
+              </CardContent>
+            </Card>
+
+            {/* Top 5 Subscriptions — calm editorial ranked ledger */}
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("statistics.topSubscriptions")}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {topSubs.length > 0 ? (
+                  <ol className="divide-y divide-border/70">
+                    {topSubs.map((sub, i) => {
+                      const pct =
+                        maxTopCost > 0
+                          ? Math.max(6, Math.round((sub.cost / maxTopCost) * 100))
+                          : 0;
+                      return (
+                        <li
+                          key={sub.name}
+                          className="space-y-2 py-3.5 first:pt-1 last:pb-1"
+                        >
+                          <div className="flex items-baseline justify-between gap-3">
+                            <div className="flex min-w-0 items-baseline gap-3">
+                              <span className="w-5 shrink-0 font-variant-numeric tabular-nums text-xs font-semibold text-muted-foreground">
+                                {String(i + 1).padStart(2, "0")}
+                              </span>
+                              <span
+                                className="truncate font-medium text-foreground"
+                                title={sub.name}
+                              >
+                                {sub.name}
+                              </span>
+                            </div>
+                            <span className="shrink-0 font-variant-numeric tabular-nums text-sm font-semibold text-foreground">
+                              {fmt(sub.cost)}
+                            </span>
+                          </div>
+                          <div className="ml-8 h-1.5 overflow-hidden rounded-full bg-muted">
+                            <div
+                              className="h-full rounded-full bg-primary"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                ) : (
+                  <p className="py-12 text-center text-sm text-muted-foreground">
+                    {t("statistics.noData")}
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </>
       )}
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* Category Distribution — "where does my money go" */}
-        <Card className="transition-shadow hover:shadow-ambient-low">
-          <CardHeader>
-            <CardTitle>{t("statistics.categoryDistribution")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {categoryData.length > 0 ? (
-              <ResponsiveContainer width="100%" height={320}>
-                <PieChart>
-                  <Pie
-                    data={categoryData}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={70}
-                    outerRadius={110}
-                    dataKey="value"
-                    nameKey="name"
-                    shape={(props: PieSectorShapeProps, index: number) => (
-                      <Sector
-                        {...props}
-                        fill={COLORS[index % COLORS.length]}
-                      />
-                    )}
-                  />
-                  <Tooltip
-                    formatter={(value) => fmt(Number(value))}
-                    contentStyle={{
-                      backgroundColor: "var(--popover)",
-                      border: "1px solid var(--border)",
-                      borderRadius: "var(--radius)",
-                      color: "var(--popover-foreground)",
-                    }}
-                    itemStyle={{
-                      color: "var(--popover-foreground)",
-                    }}
-                    labelStyle={{
-                      color: "var(--foreground)",
-                    }}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-            ) : (
-              <p className="py-12 text-center text-muted-foreground">
-                {t("statistics.noData")}
-              </p>
-            )}
-            {categoryData.length > 0 && (
-              <ul className="mt-4 space-y-1.5">
-                {categoryData.map((cat, i) => {
-                  const total = categoryData.reduce((s, c) => s + c.value, 0);
-                  const pct = total > 0 ? (cat.value / total) * 100 : 0;
-                  return (
-                    <li
-                      key={cat.name}
-                      className="flex items-center justify-between text-sm"
-                    >
-                      <span className="flex items-center gap-2">
-                        <span
-                          className="size-2.5 rounded-full"
-                          style={{ backgroundColor: COLORS[i % COLORS.length] }}
-                          aria-hidden="true"
-                        />
-                        <span className="text-foreground">{cat.name}</span>
-                      </span>
-                      <span className="text-muted-foreground font-variant-numeric tabular-nums">
-                        {pct.toFixed(0)}% · {fmt(cat.value)}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Top 5 Subscriptions — "which ones cost the most" */}
-        <Card className="transition-shadow hover:shadow-ambient-low">
-          <CardHeader>
-            <CardTitle>{t("statistics.topSubscriptions")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {topSubs.length > 0 ? (
-              <div className="flex flex-col gap-3">
-                {topSubs.map((sub, i) => (
-                  <div
-                    key={sub.name}
-                    className="flex items-center justify-between rounded-lg border p-3 transition-colors hover:bg-muted/30 hover:shadow-ambient-low"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className="flex size-7 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
-                        {i + 1}
-                      </span>
-                      <span className="font-medium">{sub.name}</span>
-                    </div>
-                    <span className="font-variant-numeric tabular-nums font-semibold">
-                      {fmt(sub.cost)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="py-12 text-center text-muted-foreground">
-                {t("statistics.noData")}
-              </p>
-            )}
-          </CardContent>
-        </Card>
-      </div>
     </div>
   );
 }

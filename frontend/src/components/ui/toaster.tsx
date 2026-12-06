@@ -21,7 +21,7 @@ export function Toaster() {
     <div
       aria-live="polite"
       aria-atomic="true"
-      className="pointer-events-none fixed inset-x-0 bottom-4 z-[100] flex flex-col items-center gap-2 px-4"
+      className="pointer-events-none fixed inset-x-0 bottom-5 z-50 flex flex-col items-center gap-2 px-4"
     >
       {items.map((t) => {
         const destructive = t.variant === "destructive";
@@ -29,7 +29,7 @@ export function Toaster() {
           <div
             key={t.id}
             role="status"
-            className="pointer-events-auto flex max-w-sm items-start gap-3 rounded-lg bg-popover px-4 py-3 text-sm text-popover-foreground ring-1 ring-foreground/10 shadow-sm animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
+            className="pointer-events-auto flex max-w-sm items-start gap-3 rounded-xl border border-border bg-popover px-4 py-3 text-sm text-popover-foreground shadow-ledger-md animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
           >
             {destructive ? (
               <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />

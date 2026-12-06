@@ -5,6 +5,7 @@
     "email": "邮箱",
     "password": "密码",
     "signInButton": "登录",
+    "signingIn": "登录中...",
     "noAccount": "没有账号？",
     "register": "注册",
     "loginFailed": "登录失败",
@@ -12,6 +13,7 @@
     "createAccountSubtitle": "开始管理您的订阅",
     "confirmPassword": "确认密码",
     "createAccountButton": "创建账号",
+    "creatingAccount": "创建中...",
     "hasAccount": "已有账号？",
     "passwordMismatch": "两次密码不一致",
     "passwordTooShort": "密码至少需要 8 个字符",
@@ -43,7 +45,11 @@
     "nextMonthProjectionSubtitle": "未来 30 天内预计实际扣款合计（非月均摊销）",
     "subtitleDue": "有 {{count}} 笔订阅即将到期，请在续费前确认。",
     "subtitleClear": "未来 {{days}} 天内无到期订阅，无需担忧。",
-    "activeSubscriptionsHint": "当前在跟踪中"
+    "activeSubscriptionsHint": "当前在跟踪中",
+    "emptyTitle": "开启你的订阅账本",
+    "emptyDescription": "记录第一笔订阅后，这里会清晰展示每月支出、即将到期提醒与未来 30 天现金流。",
+    "viewCalendar": "查看日历",
+    "viewStatistics": "查看统计"
   },
   "subscriptions": {
     "title": "订阅管理",
@@ -53,6 +59,11 @@
     "loading": "加载中...",
     "noSubscriptions": "暂无订阅",
     "noSubscriptionsHint": "添加第一笔订阅，开始跟踪续费。",
+    "searchPlaceholder": "搜索订阅名称、分类或备注...",
+    "noMatchTitle": "没有符合条件的订阅",
+    "noMatchHint": "尝试调整关键词或清除筛选条件。",
+    "resetFilters": "重置筛选",
+    "countSummary": "共 {{count}} 项",
     "subtitle": "跟踪与管理你的所有定期订阅。",
     "name": "名称",
     "price": "价格",
@@ -153,7 +164,11 @@
     "reminderModeDefault": "跟随全局默认",
     "reminderModeCustom": "自定义天数",
     "reminderDays": "提前天数",
-    "reminderDaysRange": "提前天数必须在 1 到 90 之间"
+    "reminderDaysRange": "提前天数必须在 1 到 90 之间",
+    "sectionBasic": "基础信息",
+    "sectionBilling": "计费周期与日期",
+    "sectionOrganization": "分类与提醒",
+    "sectionMedia": "图标与备注"
   },
   "layout": {
     "appName": "SubPilot",
@@ -164,7 +179,9 @@
     "signOut": "退出登录",
     "settings": "设置",
     "skipToContent": "跳到主要内容",
-    "menu": "菜单"
+    "menu": "菜单",
+    "quickAdd": "添加订阅",
+    "shortcuts": "快捷键"
   },
   "calendar": {
     "title": "日历",
@@ -190,6 +207,10 @@
   "settings": {
     "title": "设置",
     "subtitle": "管理你的偏好、货币与通知渠道。",
+    "preferences": "通用偏好",
+    "preferencesDescription": "配置界面显示语言与汇总折算使用的基准货币。",
+    "organization": "账本分类",
+    "organizationDescription": "维护订阅可选的分类与支付方式。",
     "language": "语言",
     "languageDescription": "选择您偏好的语言",
     "english": "English",
@@ -240,7 +261,9 @@
     "save": "保存",
     "saving": "保存中...",
     "saveFailed": "保存提醒设置失败",
-    "testFailed": "测试消息发送失败"
+    "testFailed": "测试消息发送失败",
+    "savedToast": "提醒设置已保存",
+    "testSentToast": "测试通知已发送"
   },
   "errors": {
     "emailRegistered": "该邮箱已注册",
@@ -250,6 +273,7 @@
     "subscriptionNotFound": "订阅未找到",
     "entityNameExists": "名称已存在",
     "loadFailed": "加载数据失败，请重试。",
+    "retry": "重试",
     "updateFailed": "更新失败，请重试。",
     "networkError": "网络连接失败，请检查网络后重试。",
     "forbidden": "没有权限执行此操作。",

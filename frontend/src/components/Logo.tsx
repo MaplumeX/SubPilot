@@ -6,16 +6,25 @@ import { cn } from "@/lib/utils";
  * scanning the horizon for upcoming renewals and guiding attention.
  * Stays flat (no shadow) per DESIGN.md elevation rules.
  */
-export function Logo({ className }: { className?: string }) {
+export function Logo({
+  className,
+  variant = "default",
+}: {
+  className?: string;
+  variant?: "default" | "inverted";
+}) {
   return (
     <span
       className={cn(
-        "flex size-7 items-center justify-center rounded-lg bg-primary text-primary-foreground",
-        className,
+        "flex size-8 shrink-0 items-center justify-center rounded-lg",
+        variant === "default"
+          ? "bg-primary text-primary-foreground"
+          : "bg-[#312e81] text-[#f1f2f8] ring-1 ring-[#6366f1]/45",
+        className
       )}
       aria-hidden="true"
     >
-      <svg viewBox="0 0 24 24" className="size-4" fill="none">
+      <svg viewBox="0 0 24 24" className="size-4.5" fill="none">
         <circle
           cx="12"
           cy="12"

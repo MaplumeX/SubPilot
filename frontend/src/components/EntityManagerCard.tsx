@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { Plus, Pencil, Check, Trash2, X } from "lucide-react";
+import { Plus, Pencil, Check, Trash2, X, AlertCircle } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -24,7 +24,6 @@ interface EntityManagerCardProps {
   onCreate: (name: string) => Promise<void>;
   onRename: (id: number, name: string) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
-  /** i18n-translated message for a 409 in-use error, already interpolated by caller via onErrorReceived */
   i18n: {
     add: string;
     rename: string;
@@ -69,7 +68,9 @@ export default function EntityManagerCard({
   );
 
   const extractError = (err: unknown): { detail: string; count?: number } => {
-    const body = (err as { response?: { data?: { detail?: unknown; count?: number } } })?.response?.data;
+    const body = (
+      err as { response?: { data?: { detail?: unknown; count?: number } } }
+    )?.response?.data;
     const detail = typeof body?.detail === "string" ? body.detail : "Error";
     const count = typeof body?.count === "number" ? body.count : undefined;
     return { detail, count };
@@ -126,118 +127,155 @@ export default function EntityManagerCard({
     } catch (err: unknown) {
       const { detail, count } = extractError(err);
       setError(mapError(detail, count));
-      throw err; // rethrow so ConfirmDialog keeps open
+      throw err;
     }
   };
 
   return (
     <>
-      <Card className="max-w-lg">
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-        {description && <CardDescription>{description}</CardDescription>}
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {error && <p className="text-sm text-destructive">{error}</p>}
+      <Card>
+        <CardHeader>
+          <CardTitle>{title}</CardTitle>
+          {description && <CardDescription>{description}</CardDescription>}
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {error && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-destructive-border bg-destructive-surface px-3 py-2 text-sm text-destructive"
+            >
+              <AlertCircle
+                className="mt-0.5 size-4 shrink-0"
+                aria-hidden="true"
+              />
+              <span>{error}</span>
+            </div>
+          )}
 
-        <div className="flex gap-2">
-          <Input
-            placeholder={i18n.namePlaceholder}
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                handleCreate();
-              }
-            }}
-          />
-          <Button type="button" onClick={handleCreate} disabled={creating || !newName.trim()}>
-            <Plus className="size-4" />
-            {i18n.add}
-          </Button>
-        </div>
+          <div className="flex gap-2">
+            <Input
+              placeholder={i18n.namePlaceholder}
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleCreate();
+                }
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleCreate}
+              disabled={creating || !newName.trim()}
+            >
+              <Plus className="size-4 text-primary" aria-hidden="true" />
+              {i18n.add}
+            </Button>
+          </div>
 
-        {loading ? (
-          <p className="text-sm text-muted-foreground">{t("subscriptions.loading")}</p>
-        ) : entities.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{i18n.emptyHint}</p>
-        ) : (
-          <ul className="space-y-1">
-            {entities.map((entity) => (
-              <li key={entity.id} className="flex items-center gap-2 rounded-md border px-3 py-2">
-                {editingId === entity.id ? (
-                  <>
-                    <Input
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          commitRename(entity.id);
-                        }
-                        if (e.key === "Escape") {
-                          e.preventDefault();
-                          cancelEdit();
-                        }
-                      }}
-                      className="h-8"
-                      autoFocus
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => commitRename(entity.id)}
-                      aria-label={i18n.rename}
-                    >
-                      <Check className="size-4" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={cancelEdit}
-                      aria-label={t("settings.cancel")}
-                    >
-                      <X className="size-4" />
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <span className="flex-1 truncate">{entity.name}</span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => startEdit(entity)}
-                      aria-label={i18n.rename}
-                    >
-                      <Pencil className="size-4" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => setDeleteTarget(entity)}
-                      aria-label={i18n.delete}
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
-                  </>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </CardContent>
-    </Card>
+          {loading ? (
+            <div className="space-y-2" role="status" aria-live="polite">
+              <div className="h-10 rounded-lg bg-muted/60 animate-pulse" />
+              <div className="h-10 rounded-lg bg-muted/60 animate-pulse" />
+            </div>
+          ) : entities.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">
+              {i18n.emptyHint}
+            </p>
+          ) : (
+            <ul className="divide-y divide-border rounded-lg border border-border">
+              {entities.map((entity) => (
+                <li
+                  key={entity.id}
+                  className="flex items-center gap-2 px-3 py-2 transition-colors hover:bg-muted/35"
+                >
+                  {editingId === entity.id ? (
+                    <>
+                      <Input
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitRename(entity.id);
+                          }
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            cancelEdit();
+                          }
+                        }}
+                        className="h-8 bg-card"
+                        autoFocus
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => commitRename(entity.id)}
+                        aria-label={i18n.rename}
+                      >
+                        <Check
+                          className="size-4 text-primary"
+                          aria-hidden="true"
+                        />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={cancelEdit}
+                        aria-label={t("settings.cancel")}
+                      >
+                        <X className="size-4" aria-hidden="true" />
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        className="min-w-0 flex-1 truncate text-sm text-foreground"
+                        title={entity.name}
+                      >
+                        {entity.name}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => startEdit(entity)}
+                        aria-label={i18n.rename}
+                      >
+                        <Pencil className="size-3.5" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="text-muted-foreground hover:text-destructive"
+                        onClick={() => setDeleteTarget(entity)}
+                        aria-label={i18n.delete}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
 
       <ConfirmDialog
         open={deleteTarget != null}
-        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
         title={t("settings.confirmDeleteTitle")}
-        message={t("settings.confirmDeleteMessage", { name: deleteTarget?.name ?? "" })}
+        message={t("settings.confirmDeleteMessage", {
+          name: deleteTarget?.name ?? "",
+        })}
         confirmLabel={t("settings.confirmDeleteConfirm")}
         cancelLabel={t("settings.confirmDeleteCancel")}
         destructive
