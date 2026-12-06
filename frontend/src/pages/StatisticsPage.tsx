@@ -1,509 +1,552 @@
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import axios from "axios";
 import { useAuth } from "@/auth-hook";
-import { getStats, getForecast } from "@/api/subscriptions";
+import { getStatistics } from "@/api/statistics";
 import type {
-  SubscriptionStats,
-  SubscriptionForecast,
-  MonthlyForecast,
+  AmortizationPeriod,
+  BillingCycleBucket,
+  DimensionBreakdownItem,
+  StatisticsOverview,
+  StatisticsQuery,
 } from "@/api/types";
 import { isNonAuthError, toastError } from "@/lib/utils";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  PieChart,
-  Pie,
-  Tooltip,
-  ResponsiveContainer,
-  Sector,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Cell,
-} from "recharts";
-import type { PieSectorShapeProps } from "recharts";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorBanner } from "@/components/StateViews";
-import { BarChart3, Plus } from "lucide-react";
+import {
+  FilterBar,
+  type ActiveFilterChip,
+} from "@/components/statistics/FilterBar";
+import { SummaryBand } from "@/components/statistics/SummaryBand";
+import {
+  CashflowChart,
+  type ForecastViewMode,
+} from "@/components/statistics/CashflowChart";
+import {
+  DimensionBreakdown,
+  type BreakdownDimension,
+} from "@/components/statistics/DimensionBreakdown";
+import { SpendingRanking } from "@/components/statistics/SpendingRanking";
+import { formatCycleBucketLabel } from "@/components/statistics/helpers";
+import { BarChart3, FilterX, Plus, RotateCcw } from "lucide-react";
 
-const COLORS = [
-  "var(--chart-1)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-  "var(--chart-6)",
-  "var(--chart-7)",
-];
-
-interface CategoryData {
-  name: string;
-  value: number;
+interface StatisticsPageProps {
+  onAddSubscription?: () => void;
 }
 
-interface TopSubData {
-  name: string;
-  cost: number;
+const VALID_PERIODS = new Set<AmortizationPeriod>(["daily", "monthly", "yearly"]);
+const VALID_DIMS = new Set<BreakdownDimension>([
+  "category",
+  "payment_method",
+  "currency",
+  "cycle",
+]);
+const VALID_CYCLES = new Set<BillingCycleBucket>([
+  "daily",
+  "weekly",
+  "monthly",
+  "quarterly",
+  "yearly",
+  "custom",
+]);
+
+function parsePositiveInt(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : undefined;
 }
 
-interface ChartMonth {
-  year_month: string;
-  total: number;
-  label: string;
-}
-
-function formatYearMonthLabel(yearMonth: string, locale: string): string {
-  const [y, m] = yearMonth.split("-").map(Number);
-  if (!y || !m) return yearMonth;
-  return new Date(y, m - 1, 1).toLocaleDateString(locale, {
-    year: "numeric",
-    month: "short",
-  });
-}
-
-export default function StatisticsPage() {
-  const { t, i18n } = useTranslation();
+export default function StatisticsPage({
+  onAddSubscription,
+}: StatisticsPageProps) {
+  const { t } = useTranslation();
   const { user } = useAuth();
-  const [stats, setStats] = useState<SubscriptionStats | null>(null);
-  const [forecast, setForecast] = useState<SubscriptionForecast | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [data, setData] = useState<StatisticsOverview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [selectedYearMonth, setSelectedYearMonth] = useState<string | null>(
     null
   );
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
 
-  const baseCurrency =
-    forecast?.base_currency ??
-    stats?.base_currency ??
-    user?.base_currency ??
-    "CNY";
-  const locale = i18n.language;
+  // Cache human-readable labels for active filter chips so cross-filter chips
+  // retain their names even when combined filters yield zero matches.
+  const [labelCache, setLabelCache] = useState<Record<string, string>>({});
+  const cashflowRef = useRef<HTMLDivElement | null>(null);
+  const requestIdRef = useRef(0);
+  const hasLoadedRef = useRef(false);
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    setLoadError(false);
-    try {
-      const [statsData, forecastData] = await Promise.all([
-        getStats(),
-        getForecast(),
-      ]);
-      setStats(statsData);
-      setForecast(forecastData);
-    } catch (err) {
-      setLoadError(true);
-      if (isNonAuthError(err)) {
-        toastError(err, t);
+  // Parse URL-synced view and filter state
+  const periodParam = searchParams.get("period") as AmortizationPeriod | null;
+  const period: AmortizationPeriod =
+    periodParam && VALID_PERIODS.has(periodParam) ? periodParam : "monthly";
+
+  const includeTrial = searchParams.get("trial") === "1";
+
+  const forecastMonths: 6 | 12 =
+    searchParams.get("months") === "6" ? 6 : 12;
+
+  const forecastMode: ForecastViewMode =
+    searchParams.get("mode") === "stacked" ? "stacked" : "total";
+
+  const dimParam = searchParams.get("dim") as BreakdownDimension | null;
+  const activeDimension: BreakdownDimension =
+    dimParam && VALID_DIMS.has(dimParam) ? dimParam : "category";
+
+  const rawCat = searchParams.get("cat");
+  const uncategorized = rawCat === "uncategorized";
+  const categoryId = uncategorized ? undefined : parsePositiveInt(rawCat);
+  const paymentMethodId = parsePositiveInt(searchParams.get("pm"));
+  const currency = searchParams.get("cur")?.trim().toUpperCase() || undefined;
+  const rawCycle = searchParams.get("cycle") as BillingCycleBucket | null;
+  const billingCycle =
+    rawCycle && VALID_CYCLES.has(rawCycle) ? rawCycle : undefined;
+  const rawAuto = searchParams.get("auto");
+  const autoRenewFilter: boolean | null =
+    rawAuto === "1" ? true : rawAuto === "0" ? false : null;
+
+  const apiQuery: StatisticsQuery = useMemo(
+    () => ({
+      ...(categoryId !== undefined ? { category_id: categoryId } : {}),
+      ...(uncategorized ? { uncategorized: true } : {}),
+      ...(paymentMethodId !== undefined
+        ? { payment_method_id: paymentMethodId }
+        : {}),
+      ...(currency ? { currency } : {}),
+      ...(billingCycle ? { billing_cycle: billingCycle } : {}),
+      ...(includeTrial ? { include_trial: true } : {}),
+      ...(autoRenewFilter !== null ? { auto_renew: autoRenewFilter } : {}),
+      forecast_months: forecastMonths,
+    }),
+    [
+      categoryId,
+      uncategorized,
+      paymentMethodId,
+      currency,
+      billingCycle,
+      includeTrial,
+      autoRenewFilter,
+      forecastMonths,
+    ]
+  );
+
+  const updateParams = useCallback(
+    (mutate: (next: URLSearchParams) => void) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          mutate(next);
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+
+  const fetchStatistics = useCallback(
+    async (signal?: AbortSignal) => {
+      const reqId = ++requestIdRef.current;
+      if (!hasLoadedRef.current) {
+        setLoading(true);
+      } else {
+        setRefreshing(true);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
+      setLoadError(false);
+
+      try {
+        const overview = await getStatistics(apiQuery, signal);
+        if (reqId !== requestIdRef.current) return;
+
+        const nextLabels: Record<string, string> = {};
+        for (const item of overview.breakdowns.by_category) {
+          if (item.label) nextLabels[item.key] = item.label;
+        }
+        for (const item of overview.breakdowns.by_payment_method) {
+          if (item.label) nextLabels[item.key] = item.label;
+        }
+        if (Object.keys(nextLabels).length > 0) {
+          setLabelCache((prev) => ({ ...prev, ...nextLabels }));
+        }
+
+        hasLoadedRef.current = true;
+        setData(overview);
+        setSelectedYearMonth((prev) =>
+          prev && overview.forecast.months.some((m) => m.year_month === prev)
+            ? prev
+            : null
+        );
+      } catch (err) {
+        if (axios.isCancel(err) || reqId !== requestIdRef.current) return;
+        setLoadError(true);
+        if (isNonAuthError(err)) {
+          toastError(err, t);
+        }
+      } finally {
+        if (reqId === requestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [apiQuery, t]
+  );
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    const controller = new AbortController();
+    void fetchStatistics(controller.signal);
+    return () => controller.abort();
+  }, [fetchStatistics]);
 
-  const hasData = stats != null && stats.count > 0;
+  const baseCurrency = data?.base_currency ?? user?.base_currency ?? "CNY";
+  const hasAnySubscription = (data?.portfolio.total_count ?? 0) > 0;
+  const hasMatchedData = (data?.summary.count ?? 0) > 0;
 
-  const categoryData: CategoryData[] = stats
-    ? Object.entries(stats.by_category).map(([name, value]) => ({
-        name: name || t("statistics.category"),
-        value,
-      }))
-    : [];
+  const activeFilterKeyForDimension: string | null = useMemo(() => {
+    switch (activeDimension) {
+      case "category":
+        if (uncategorized) return "uncategorized";
+        return categoryId !== undefined ? `cat:${categoryId}` : null;
+      case "payment_method":
+        return paymentMethodId !== undefined ? `pm:${paymentMethodId}` : null;
+      case "currency":
+        return currency ?? null;
+      case "cycle":
+        return billingCycle ?? null;
+    }
+  }, [
+    activeDimension,
+    uncategorized,
+    categoryId,
+    paymentMethodId,
+    currency,
+    billingCycle,
+  ]);
 
-  const categoryTotal = categoryData.reduce((s, c) => s + c.value, 0);
+  const handleToggleFilterItem = useCallback(
+    (dimension: BreakdownDimension, item: DimensionBreakdownItem) => {
+      if (item.label) {
+        setLabelCache((prev) =>
+          prev[item.key] === item.label
+            ? prev
+            : { ...prev, [item.key]: item.label! }
+        );
+      }
+      updateParams((next) => {
+        if (dimension === "category") {
+          const target =
+            item.key === "uncategorized"
+              ? "uncategorized"
+              : item.id !== null
+                ? String(item.id)
+                : "";
+          if (next.get("cat") === target) {
+            next.delete("cat");
+          } else if (target) {
+            next.set("cat", target);
+          }
+        } else if (dimension === "payment_method") {
+          const target = item.id !== null ? String(item.id) : "";
+          if (next.get("pm") === target) {
+            next.delete("pm");
+          } else if (target) {
+            next.set("pm", target);
+          }
+        } else if (dimension === "currency") {
+          if (next.get("cur")?.toUpperCase() === item.key.toUpperCase()) {
+            next.delete("cur");
+          } else {
+            next.set("cur", item.key.toUpperCase());
+          }
+        } else if (dimension === "cycle") {
+          if (next.get("cycle") === item.key) {
+            next.delete("cycle");
+          } else {
+            next.set("cycle", item.key);
+          }
+        }
+      });
+    },
+    [updateParams]
+  );
 
-  const topSubs: TopSubData[] = (stats?.monthly_prices ?? [])
-    .slice(0, 5)
-    .map((s) => ({ name: s.name, cost: s.amount }));
-  const maxTopCost = topSubs.reduce((m, s) => Math.max(m, s.cost), 0);
+  const handleToggleAutoRenew = useCallback(
+    (value: boolean) => {
+      updateParams((next) => {
+        const target = value ? "1" : "0";
+        if (next.get("auto") === target) {
+          next.delete("auto");
+        } else {
+          next.set("auto", target);
+        }
+      });
+    },
+    [updateParams]
+  );
 
-  const chartMonths: ChartMonth[] =
-    forecast?.months.map((m) => ({
-      year_month: m.year_month,
-      total: m.total,
-      label: formatYearMonthLabel(m.year_month, locale),
-    })) ?? [];
-
-  const selectedMonth: MonthlyForecast | null =
-    forecast && selectedYearMonth
-      ? (forecast.months.find((m) => m.year_month === selectedYearMonth) ??
-        null)
-      : null;
-
-  const fmt = (value: number) =>
-    new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: baseCurrency,
-    }).format(value);
-
-  const fmtDate = (iso: string) =>
-    new Date(iso + "T00:00:00").toLocaleDateString(locale, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
+  const handleClearAllFilters = useCallback(() => {
+    updateParams((next) => {
+      next.delete("cat");
+      next.delete("pm");
+      next.delete("cur");
+      next.delete("cycle");
+      next.delete("auto");
     });
+  }, [updateParams]);
+
+  const chips: ActiveFilterChip[] = useMemo(() => {
+    const list: ActiveFilterChip[] = [];
+    if (uncategorized) {
+      list.push({
+        id: "cat-uncat",
+        groupLabel: t("statistics.filterCategory"),
+        valueLabel: t("statistics.uncategorized"),
+        onRemove: () => updateParams((n) => n.delete("cat")),
+      });
+    } else if (categoryId !== undefined) {
+      const label = labelCache[`cat:${categoryId}`] ?? `#${categoryId}`;
+      list.push({
+        id: `cat-${categoryId}`,
+        groupLabel: t("statistics.filterCategory"),
+        valueLabel: label,
+        onRemove: () => updateParams((n) => n.delete("cat")),
+      });
+    }
+
+    if (paymentMethodId !== undefined) {
+      const label =
+        labelCache[`pm:${paymentMethodId}`] ?? `#${paymentMethodId}`;
+      list.push({
+        id: `pm-${paymentMethodId}`,
+        groupLabel: t("statistics.filterPaymentMethod"),
+        valueLabel: label,
+        onRemove: () => updateParams((n) => n.delete("pm")),
+      });
+    }
+
+    if (currency) {
+      list.push({
+        id: `cur-${currency}`,
+        groupLabel: t("statistics.filterCurrency"),
+        valueLabel: currency,
+        onRemove: () => updateParams((n) => n.delete("cur")),
+      });
+    }
+
+    if (billingCycle) {
+      list.push({
+        id: `cycle-${billingCycle}`,
+        groupLabel: t("statistics.filterCycle"),
+        valueLabel: formatCycleBucketLabel(billingCycle, t),
+        onRemove: () => updateParams((n) => n.delete("cycle")),
+      });
+    }
+
+    if (autoRenewFilter !== null) {
+      list.push({
+        id: `auto-${autoRenewFilter ? "1" : "0"}`,
+        groupLabel: t("statistics.filterAutoRenew"),
+        valueLabel: autoRenewFilter
+          ? t("statistics.autoRenewFilterOnly")
+          : t("statistics.manualRenewFilterOnly"),
+        onRemove: () => updateParams((n) => n.delete("auto")),
+      });
+    }
+
+    return list;
+  }, [
+    uncategorized,
+    categoryId,
+    paymentMethodId,
+    currency,
+    billingCycle,
+    autoRenewFilter,
+    labelCache,
+    t,
+    updateParams,
+  ]);
+
+  const handleSelectPeakMonth = useCallback((yearMonth: string) => {
+    setSelectedYearMonth(yearMonth);
+    cashflowRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, []);
+
+  const showControls = !loading && data !== null && hasAnySubscription;
 
   return (
     <div className="space-y-6 [&_.recharts-text]:fill-muted-foreground [&_.recharts-pie-label-text]:fill-foreground">
-      <header>
-        <h1 className="font-heading text-2xl font-bold leading-tight tracking-[-0.02em] text-foreground">
-          {t("statistics.title")}
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t("statistics.subtitle")}
-        </p>
-      </header>
+      <FilterBar
+        period={period}
+        onPeriodChange={(nextPeriod) =>
+          updateParams((n) => {
+            if (nextPeriod === "monthly") n.delete("period");
+            else n.set("period", nextPeriod);
+          })
+        }
+        includeTrial={includeTrial}
+        onIncludeTrialChange={(checked) =>
+          updateParams((n) => {
+            if (checked) n.set("trial", "1");
+            else n.delete("trial");
+          })
+        }
+        trialCount={data?.portfolio.trial_count ?? 0}
+        chips={chips}
+        onClearAllFilters={handleClearAllFilters}
+        showControls={showControls}
+        isRefreshing={refreshing}
+      />
 
-      {loading ? (
+      {loading && data === null ? (
         <div
           className="space-y-5"
           role="status"
           aria-live="polite"
           aria-label={t("statistics.loading")}
         >
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="h-52 rounded-xl border border-border bg-card/70 animate-pulse lg:col-span-7" />
+            <div className="h-52 rounded-xl border border-border bg-card/70 animate-pulse lg:col-span-5" />
+          </div>
           <div className="h-80 rounded-xl border border-border bg-card/70 animate-pulse" />
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <div className="h-72 rounded-xl border border-border bg-card/70 animate-pulse" />
             <div className="h-72 rounded-xl border border-border bg-card/70 animate-pulse" />
           </div>
         </div>
-      ) : loadError ? (
+      ) : loadError && data === null ? (
         <ErrorBanner
           title={t("errors.loadFailed")}
           retryLabel={t("errors.retry")}
-          onRetry={() => void fetchData()}
+          onRetry={() => void fetchStatistics()}
         />
-      ) : !hasData ? (
+      ) : !hasAnySubscription ? (
         <EmptyState
           icon={<BarChart3 className="size-6" />}
           title={t("statistics.noData")}
           description={t("statistics.addFirst")}
           action={
-            <Button render={<Link to="/subscriptions" />}>
-              <Plus className="size-4" aria-hidden="true" />
-              {t("subscriptions.addSubscription")}
-            </Button>
+            onAddSubscription ? (
+              <Button onClick={onAddSubscription}>
+                <Plus className="size-4" aria-hidden="true" />
+                {t("subscriptions.addSubscription")}
+              </Button>
+            ) : (
+              <Button render={<Link to="/subscriptions" />}>
+                <Plus className="size-4" aria-hidden="true" />
+                {t("subscriptions.addSubscription")}
+              </Button>
+            )
           }
         />
       ) : (
         <>
-          {/* 12-month cashflow forecast */}
-          {forecast && (
-            <Card>
-              <CardHeader>
-                <CardTitle>{t("statistics.monthlyForecast")}</CardTitle>
-                <CardDescription>
-                  {t("statistics.monthlyForecastSubtitle")}
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {chartMonths.length > 0 ? (
-                  <>
-                    <ResponsiveContainer width="100%" height={280}>
-                      <BarChart
-                        data={chartMonths}
-                        margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
-                      >
-                        <CartesianGrid
-                          vertical={false}
-                          stroke="var(--border)"
-                          strokeDasharray="3 3"
-                        />
-                        <XAxis
-                          dataKey="label"
-                          tickLine={false}
-                          axisLine={false}
-                          fontSize={12}
-                        />
-                        <YAxis
-                          tickLine={false}
-                          axisLine={false}
-                          fontSize={12}
-                          width={56}
-                          tickFormatter={(v: number) =>
-                            new Intl.NumberFormat(locale, {
-                              notation: "compact",
-                              maximumFractionDigits: 1,
-                            }).format(v)
-                          }
-                        />
-                        <Tooltip
-                          formatter={(value) => fmt(Number(value))}
-                          labelFormatter={(_, payload) => {
-                            const item = payload?.[0]?.payload as
-                              | ChartMonth
-                              | undefined;
-                            return item?.label ?? "";
-                          }}
-                          contentStyle={{
-                            backgroundColor: "var(--popover)",
-                            border: "1px solid var(--border)",
-                            borderRadius: "var(--radius)",
-                            color: "var(--popover-foreground)",
-                          }}
-                          itemStyle={{
-                            color: "var(--popover-foreground)",
-                          }}
-                          labelStyle={{
-                            color: "var(--foreground)",
-                            fontWeight: 600,
-                          }}
-                          cursor={{ fill: "var(--muted)", opacity: 0.45 }}
-                        />
-                        <Bar
-                          dataKey="total"
-                          radius={[6, 6, 0, 0]}
-                          cursor="pointer"
-                          onClick={(data) => {
-                            const payload = data?.payload as
-                              | ChartMonth
-                              | undefined;
-                            const ym = payload?.year_month;
-                            if (!ym) return;
-                            setSelectedYearMonth((prev) =>
-                              prev === ym ? null : ym
-                            );
-                          }}
-                        >
-                          {chartMonths.map((m) => {
-                            const isSelected =
-                              selectedYearMonth === m.year_month;
-                            return (
-                              <Cell
-                                key={m.year_month}
-                                fill={
-                                  isSelected
-                                    ? "var(--primary-hover)"
-                                    : "var(--chart-1)"
-                                }
-                                fillOpacity={
-                                  selectedYearMonth && !isSelected ? 0.35 : 1
-                                }
-                              />
-                            );
-                          })}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-
-                    {!selectedMonth && (
-                      <p className="mt-3 text-center text-xs text-muted-foreground">
-                        {t("statistics.forecastClickHint")}
-                      </p>
-                    )}
-
-                    {selectedMonth && (
-                      <div className="mt-5 space-y-3 border-t border-border pt-4">
-                        <div className="flex items-baseline justify-between gap-4">
-                          <h3 className="font-heading text-sm font-semibold text-foreground">
-                            {t("statistics.forecastDetailTitle", {
-                              month: formatYearMonthLabel(
-                                selectedMonth.year_month,
-                                locale
-                              ),
-                            })}
-                          </h3>
-                          <span className="font-variant-numeric tabular-nums text-sm font-semibold text-foreground">
-                            {fmt(selectedMonth.total)}
-                          </span>
-                        </div>
-                        {selectedMonth.items.length === 0 ? (
-                          <p className="py-4 text-center text-sm text-muted-foreground">
-                            {t("statistics.forecastEmptyMonth")}
-                          </p>
-                        ) : (
-                          <ul className="divide-y divide-border rounded-lg border border-border bg-muted/25">
-                            {selectedMonth.items.map((item, idx) => (
-                              <li
-                                key={`${item.subscription_id}-${item.billing_date}-${idx}`}
-                                className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
-                              >
-                                <div className="min-w-0">
-                                  <p className="truncate font-medium text-foreground">
-                                    {item.name}
-                                  </p>
-                                  <p className="font-variant-numeric tabular-nums text-xs text-muted-foreground">
-                                    {fmtDate(item.billing_date)}
-                                  </p>
-                                </div>
-                                <span className="shrink-0 font-variant-numeric tabular-nums font-semibold text-foreground">
-                                  {fmt(item.amount)}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <p className="py-12 text-center text-sm text-muted-foreground">
-                    {t("statistics.noData")}
-                  </p>
-                )}
-              </CardContent>
-            </Card>
+          {loadError && (
+            <ErrorBanner
+              title={t("errors.loadFailed")}
+              retryLabel={t("errors.retry")}
+              onRetry={() => void fetchStatistics()}
+            />
           )}
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            {/* Category Distribution */}
-            <Card>
-              <CardHeader>
-                <CardTitle>{t("statistics.categoryDistribution")}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {categoryData.length > 0 ? (
-                  <>
-                    <ResponsiveContainer width="100%" height={260}>
-                      <PieChart>
-                        <Pie
-                          data={categoryData}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={64}
-                          outerRadius={100}
-                          paddingAngle={2}
-                          dataKey="value"
-                          nameKey="name"
-                          shape={(props: PieSectorShapeProps, index: number) => (
-                            <Sector
-                              {...props}
-                              fill={COLORS[index % COLORS.length]}
-                              stroke="var(--card)"
-                              strokeWidth={2}
-                            />
-                          )}
-                        />
-                        <Tooltip
-                          formatter={(value) => fmt(Number(value))}
-                          contentStyle={{
-                            backgroundColor: "var(--popover)",
-                            border: "1px solid var(--border)",
-                            borderRadius: "var(--radius)",
-                            color: "var(--popover-foreground)",
-                          }}
-                          itemStyle={{
-                            color: "var(--popover-foreground)",
-                          }}
-                          labelStyle={{
-                            color: "var(--foreground)",
-                          }}
-                        />
-                      </PieChart>
-                    </ResponsiveContainer>
+          {!hasMatchedData ? (
+            <EmptyState
+              icon={<FilterX className="size-6" />}
+              title={t("statistics.filteredEmptyTitle")}
+              description={t("statistics.filteredEmptyHint")}
+              action={
+                chips.length > 0 ? (
+                  <Button variant="outline" onClick={handleClearAllFilters}>
+                    <RotateCcw className="size-4" aria-hidden="true" />
+                    {t("statistics.resetFilters")}
+                  </Button>
+                ) : data &&
+                  data.portfolio.trial_count > 0 &&
+                  !includeTrial ? (
+                  <Button
+                    variant="outline"
+                    onClick={() => updateParams((n) => n.set("trial", "1"))}
+                  >
+                    {t("statistics.includeTrial")}
+                  </Button>
+                ) : onAddSubscription ? (
+                  <Button onClick={onAddSubscription}>
+                    <Plus className="size-4" aria-hidden="true" />
+                    {t("subscriptions.addSubscription")}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            data && (
+              <div
+                className={
+                  refreshing
+                    ? "space-y-6 opacity-75 transition-opacity duration-150"
+                    : "space-y-6 transition-opacity duration-150"
+                }
+              >
+                <SummaryBand
+                  summary={data.summary}
+                  portfolio={data.portfolio}
+                  baseCurrency={baseCurrency}
+                  period={period}
+                  autoRenewFilter={autoRenewFilter}
+                  onToggleAutoRenewFilter={handleToggleAutoRenew}
+                  onSelectPeakMonth={handleSelectPeakMonth}
+                />
 
-                    <ul className="mt-4 divide-y divide-border/70">
-                      {categoryData.map((cat, i) => {
-                        const pct =
-                          categoryTotal > 0
-                            ? (cat.value / categoryTotal) * 100
-                            : 0;
-                        return (
-                          <li
-                            key={cat.name}
-                            className="flex items-center justify-between gap-3 py-2 text-sm first:pt-0 last:pb-0"
-                          >
-                            <span className="flex min-w-0 items-center gap-2.5">
-                              <span
-                                className="size-2.5 shrink-0 rounded-full"
-                                style={{
-                                  backgroundColor: COLORS[i % COLORS.length],
-                                }}
-                                aria-hidden="true"
-                              />
-                              <span
-                                className="truncate text-foreground"
-                                title={cat.name}
-                              >
-                                {cat.name}
-                              </span>
-                            </span>
-                            <span className="shrink-0 font-variant-numeric tabular-nums text-text-secondary">
-                              <span className="text-muted-foreground">
-                                {pct.toFixed(0)}%
-                              </span>
-                              <span className="mx-1.5 text-border-strong">
-                                ·
-                              </span>
-                              <span className="font-medium text-foreground">
-                                {fmt(cat.value)}
-                              </span>
-                            </span>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </>
-                ) : (
-                  <p className="py-12 text-center text-sm text-muted-foreground">
-                    {t("statistics.noData")}
-                  </p>
-                )}
-              </CardContent>
-            </Card>
+                <div ref={cashflowRef}>
+                  <CashflowChart
+                    forecast={data.forecast}
+                    baseCurrency={baseCurrency}
+                    forecastMonths={forecastMonths}
+                    onForecastMonthsChange={(months) =>
+                      updateParams((n) => {
+                        if (months === 12) n.delete("months");
+                        else n.set("months", String(months));
+                      })
+                    }
+                    viewMode={forecastMode}
+                    onViewModeChange={(mode) =>
+                      updateParams((n) => {
+                        if (mode === "total") n.delete("mode");
+                        else n.set("mode", mode);
+                      })
+                    }
+                    selectedYearMonth={selectedYearMonth}
+                    onSelectYearMonth={setSelectedYearMonth}
+                  />
+                </div>
 
-            {/* Top 5 Subscriptions — calm editorial ranked ledger */}
-            <Card>
-              <CardHeader>
-                <CardTitle>{t("statistics.topSubscriptions")}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {topSubs.length > 0 ? (
-                  <ol className="divide-y divide-border/70">
-                    {topSubs.map((sub, i) => {
-                      const pct =
-                        maxTopCost > 0
-                          ? Math.max(6, Math.round((sub.cost / maxTopCost) * 100))
-                          : 0;
-                      return (
-                        <li
-                          key={sub.name}
-                          className="space-y-2 py-3.5 first:pt-1 last:pb-1"
-                        >
-                          <div className="flex items-baseline justify-between gap-3">
-                            <div className="flex min-w-0 items-baseline gap-3">
-                              <span className="w-5 shrink-0 font-variant-numeric tabular-nums text-xs font-semibold text-muted-foreground">
-                                {String(i + 1).padStart(2, "0")}
-                              </span>
-                              <span
-                                className="truncate font-medium text-foreground"
-                                title={sub.name}
-                              >
-                                {sub.name}
-                              </span>
-                            </div>
-                            <span className="shrink-0 font-variant-numeric tabular-nums text-sm font-semibold text-foreground">
-                              {fmt(sub.cost)}
-                            </span>
-                          </div>
-                          <div className="ml-8 h-1.5 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className="h-full rounded-full bg-primary"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                ) : (
-                  <p className="py-12 text-center text-sm text-muted-foreground">
-                    {t("statistics.noData")}
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                  <DimensionBreakdown
+                    breakdowns={data.breakdowns}
+                    activeDimension={activeDimension}
+                    onDimensionChange={(dim) =>
+                      updateParams((n) => {
+                        if (dim === "category") n.delete("dim");
+                        else n.set("dim", dim);
+                      })
+                    }
+                    baseCurrency={baseCurrency}
+                    period={period}
+                    activeFilterKey={activeFilterKeyForDimension}
+                    onToggleFilterItem={handleToggleFilterItem}
+                  />
+
+                  <SpendingRanking
+                    ranking={data.ranking}
+                    baseCurrency={baseCurrency}
+                    period={period}
+                  />
+                </div>
+              </div>
+            )
+          )}
         </>
       )}
     </div>

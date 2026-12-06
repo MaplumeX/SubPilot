@@ -295,6 +295,16 @@
   .recharts-text {
     font-variant-numeric: tabular-nums;
   }
+  /* Suppress browser focus outlines on mouse clicks inside Recharts SVGs while keeping keyboard focus-visible rings. */
+  .recharts-wrapper:focus,
+  .recharts-wrapper *:focus {
+    outline: none;
+  }
+  .recharts-surface:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: var(--radius);
+  }
 }
 
 @layer utilities {

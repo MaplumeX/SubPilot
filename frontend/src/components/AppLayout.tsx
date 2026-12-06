@@ -322,7 +322,12 @@ export default function AppLayout() {
             />
             <Route
               path="/statistics"
-              element={<StatisticsPage key={`stats-${refreshNonce}`} />}
+              element={
+                <StatisticsPage
+                  key={`stats-${refreshNonce}`}
+                  onAddSubscription={() => setFormOpen(true)}
+                />
+              }
             />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
