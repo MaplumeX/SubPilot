@@ -66,3 +66,4 @@ All body text/background pairs verified `>= 5.22:1` WCAG AA via `.agents/skills/
 | `Logo` | `src/components/Logo.tsx` | `default` (indigo badge), `inverted` (light mark on midnight indigo cover) | static brand mark |
 | `AppLayout` | `src/components/AppLayout.tsx` | `232px` desktop sidebar + mobile `Sheet` nav + shortcuts modal | active nav, mobile open/closed |
 | `AuthShell` | `src/components/AuthShell.tsx` | Shared split-screen frame for Login & Register | desktop split, mobile stacked |
+| `Statistics` modules | `src/components/statistics/{FilterBar,SummaryBand,CashflowChart,DimensionBreakdown,SpendingRanking}.tsx` | 7:5 summary ledger, 6/12M total & 6+1 stacked cashflow, 4-dim cross-filter donut, ranked spend ledger (`max-w-6xl`) | default, refreshing, empty, filtered-empty, loading, error |

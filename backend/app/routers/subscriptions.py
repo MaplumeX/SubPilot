@@ -17,6 +17,10 @@ from app.services import logo_search, ssrf
 from app.services.exchange_rate import get_rate
 from app.services.forecast import build_forecast
 from app.services.renewal import advance_next_billing_date
+from app.services.statistics import (
+    converted_price as _converted_price,
+    normalize_to_monthly as _normalize_to_monthly,
+)
 from app.schemas.subscription import (
     CacheLogoRequest,
     ForecastChargeItem,
@@ -55,23 +59,6 @@ _CYCLE_MULTIPLIER = case(
 
 
 router = APIRouter(prefix="/api/v1/subscriptions", tags=["subscriptions"])
-
-
-def _converted_price(price: float, rate: float) -> float:
-    """Single-cycle converted price: ``price * rate`` (no monthly normalization)."""
-    return round(price * rate, 2)
-
-
-def _normalize_to_monthly(price: float, cycle_count: int, cycle_unit: CycleUnit) -> float:
-    if cycle_unit == CycleUnit.day:
-        return price / cycle_count * 365 / 12
-    if cycle_unit == CycleUnit.week:
-        return price / cycle_count * 52 / 12
-    if cycle_unit == CycleUnit.month:
-        return price / cycle_count
-    if cycle_unit == CycleUnit.year:
-        return price / cycle_count / 12
-    return price
 
 
 def _compute_next_billing_date(start_date: date, cycle_count: int, cycle_unit: CycleUnit) -> date:
@@ -266,9 +253,17 @@ def get_stats(
     base = current_user.base_currency
     subscriptions = (
         db.query(Subscription)
+        .options(joinedload(Subscription.category))
         .filter(Subscription.user_id == current_user.id, Subscription.status == SubscriptionStatus.active)
         .all()
     )
+
+    rate_cache: dict[str, float] = {}
+
+    def _rate_for(currency: str) -> float:
+        if currency not in rate_cache:
+            rate_cache[currency] = get_rate(db, currency, base)
+        return rate_cache[currency]
 
     total_monthly = 0.0
     by_category: dict[str, float] = {}
@@ -276,7 +271,7 @@ def get_stats(
 
     for sub in subscriptions:
         monthly = _normalize_to_monthly(sub.price, sub.cycle_count, sub.cycle_unit)
-        rate = get_rate(db, sub.currency, base)
+        rate = _rate_for(sub.currency)
         converted = monthly * rate
         total_monthly += converted
         cat = sub.category.name if sub.category else "Uncategorized"
