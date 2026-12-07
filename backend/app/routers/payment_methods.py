@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.deps import get_current_user, get_db
 from app.models.payment_method import PaymentMethod
+from app.models.renewal_record import RenewalRecord
 from app.models.subscription import Subscription
 from app.models.user import User
 from app.schemas.payment_method import (
@@ -111,5 +112,15 @@ def delete_payment_method(
             status_code=status.HTTP_409_CONFLICT,
             content={"detail": "Payment method is in use", "count": count},
         )
+    # Explicitly detach historical renewal_records so SET NULL works even when
+    # SQLite PRAGMA foreign_keys is OFF, while preserving payment_method_name snapshots.
+    # See ADR 2026-12-07-early-renewal-and-ledger.
+    db.query(RenewalRecord).filter(
+        RenewalRecord.payment_method_id == payment_method_id,
+        RenewalRecord.payment_method_name.is_(None),
+    ).update({RenewalRecord.payment_method_name: payment_method.name}, synchronize_session=False)
+    db.query(RenewalRecord).filter(
+        RenewalRecord.payment_method_id == payment_method_id
+    ).update({RenewalRecord.payment_method_id: None}, synchronize_session=False)
     db.delete(payment_method)
     db.commit()

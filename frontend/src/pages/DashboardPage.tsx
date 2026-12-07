@@ -24,7 +24,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorBanner } from "@/components/StateViews";
 import SubscriptionForm from "@/components/SubscriptionForm";
+import RenewSubscriptionDialog from "@/components/RenewSubscriptionDialog";
 import { toast } from "@/components/ui/toast-store";
+import { formatBillingDate } from "@/lib/due";
 import { isNonAuthError, toastError } from "@/lib/utils";
 import { ActionQueueBand } from "@/components/dashboard/ActionQueueBand";
 import { OverviewBand } from "@/components/dashboard/OverviewBand";
@@ -53,6 +55,7 @@ export default function DashboardPage({
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [editingSub, setEditingSub] = useState<Subscription | null>(null);
+  const [renewingSub, setRenewingSub] = useState<Subscription | null>(null);
 
   const requestIdRef = useRef(0);
   const hasLoadedRef = useRef(false);
@@ -184,6 +187,32 @@ export default function DashboardPage({
     await fetchData(true);
   };
 
+  const handleOpenRenew = (sub: Subscription) => {
+    setEditingSub(null);
+    setRenewingSub(sub);
+  };
+
+  const handleRenewed = async (updated: Subscription) => {
+    setSubscriptions((prev) =>
+      prev.map((item) => (item.id === updated.id ? updated : item))
+    );
+    toast({
+      title: t("renewals.renewedTitle"),
+      message: t("renewals.renewedMessage", {
+        date: formatBillingDate(updated.next_billing_date, locale),
+      }),
+    });
+    await fetchData(true);
+  };
+
+  const handleSubscriptionMutated = (updated: Subscription) => {
+    setSubscriptions((prev) =>
+      prev.map((item) => (item.id === updated.id ? updated : item))
+    );
+    setEditingSub((prev) => (prev && prev.id === updated.id ? updated : prev));
+    void fetchData(true);
+  };
+
   const hasAnySubscriptions = subscriptions.length > 0;
 
   return (
@@ -268,6 +297,7 @@ export default function DashboardPage({
               baseCurrency={baseCurrency}
               locale={locale}
               onAcknowledge={(sub) => void handleAcknowledge(sub)}
+              onRenew={handleOpenRenew}
               onSelectSubscription={setEditingSub}
             />
 
@@ -285,6 +315,7 @@ export default function DashboardPage({
                 baseCurrency={baseCurrency}
                 locale={locale}
                 onAcknowledge={(sub) => void handleAcknowledge(sub)}
+                onRenew={handleOpenRenew}
                 onSelectSubscription={setEditingSub}
               />
 
@@ -308,6 +339,17 @@ export default function DashboardPage({
         }}
         subscription={editingSub}
         onSubmit={handleEditSubmit}
+        onRequestRenew={handleOpenRenew}
+        onSubscriptionMutated={handleSubscriptionMutated}
+      />
+
+      <RenewSubscriptionDialog
+        open={renewingSub !== null}
+        onOpenChange={(open) => {
+          if (!open) setRenewingSub(null);
+        }}
+        subscription={renewingSub}
+        onRenewed={(res) => handleRenewed(res.subscription)}
       />
     </div>
   );

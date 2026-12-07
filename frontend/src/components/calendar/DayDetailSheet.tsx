@@ -3,6 +3,7 @@ import {
   BellOff,
   BellRing,
   CalendarClock,
+  CalendarPlus,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -39,6 +40,7 @@ interface DayDetailSheetProps {
   busySubId: number | null;
   onAcknowledge: (sub: Subscription) => void;
   onUnacknowledge: (sub: Subscription) => void;
+  onRenew: (sub: Subscription) => void;
   onEdit: (sub: Subscription) => void;
 }
 
@@ -79,6 +81,7 @@ export default function DayDetailSheet({
   busySubId,
   onAcknowledge,
   onUnacknowledge,
+  onRenew,
   onEdit,
 }: DayDetailSheetProps) {
   const { t } = useTranslation();
@@ -308,6 +311,21 @@ export default function DayDetailSheet({
 
                   {/* Actions */}
                   <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/70 pt-3">
+                    {canAcknowledge && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => onRenew(sub)}
+                      >
+                        <CalendarPlus
+                          className="size-3.5 text-primary"
+                          aria-hidden="true"
+                        />
+                        <span>{t("renewals.renewAction")}</span>
+                      </Button>
+                    )}
                     {canAcknowledge && !ev.isAcknowledged && (
                       <Button
                         type="button"

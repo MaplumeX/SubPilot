@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import {
   BellRing,
+  CalendarPlus,
   CheckCircle2,
   Clock,
   Pencil,
@@ -21,6 +22,7 @@ interface ActionQueueBandProps {
   baseCurrency: string;
   locale: string;
   onAcknowledge: (sub: Subscription) => void;
+  onRenew: (sub: Subscription) => void;
   onSelectSubscription: (sub: Subscription) => void;
 }
 
@@ -30,6 +32,7 @@ export function ActionQueueBand({
   baseCurrency,
   locale,
   onAcknowledge,
+  onRenew,
   onSelectSubscription,
 }: ActionQueueBandProps) {
   const { t } = useTranslation();
@@ -174,17 +177,30 @@ export function ActionQueueBand({
                     {t("dashboard.reviewTrial")}
                   </Button>
                 ) : (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onAcknowledge(sub)}
-                  >
-                    <CheckCircle2
-                      className="size-3.5 text-primary"
-                      aria-hidden="true"
-                    />
-                    {t("subscriptions.acknowledge")}
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onRenew(sub)}
+                    >
+                      <CalendarPlus
+                        className="size-3.5 text-primary"
+                        aria-hidden="true"
+                      />
+                      {t("renewals.renewAction")}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onAcknowledge(sub)}
+                    >
+                      <CheckCircle2
+                        className="size-3.5 text-primary"
+                        aria-hidden="true"
+                      />
+                      {t("subscriptions.acknowledge")}
+                    </Button>
+                  </div>
                 )}
               </div>
             </li>

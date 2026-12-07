@@ -11,6 +11,7 @@ from app.database import Base
 if TYPE_CHECKING:
     from app.models.category import Category
     from app.models.payment_method import PaymentMethod
+    from app.models.renewal_record import RenewalRecord
     from app.models.user import User
 
 
@@ -81,3 +82,9 @@ class Subscription(Base):
     user: Mapped["User"] = relationship(back_populates="subscriptions")
     category: Mapped["Category | None"] = relationship("Category")
     payment_method: Mapped["PaymentMethod"] = relationship("PaymentMethod")
+    # ORM cascade prevents orphaned ledger rows on SQLite connections where PRAGMA foreign_keys is OFF.
+    # See ADR 2026-12-07-early-renewal-and-ledger.
+    renewal_records: Mapped[list["RenewalRecord"]] = relationship(
+        back_populates="subscription",
+        cascade="all, delete-orphan",
+    )

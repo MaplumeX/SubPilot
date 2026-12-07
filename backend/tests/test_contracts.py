@@ -68,6 +68,23 @@ class SecurityAndSubscriptionContractTests(unittest.TestCase):
     def test_update_allows_omitting_payment_method(self) -> None:
         self.assertEqual(SubscriptionUpdate().model_dump(exclude_unset=True), {})
 
+    def test_update_rejects_null_next_billing_date(self) -> None:
+        with self.assertRaises(ValidationError):
+            SubscriptionUpdate(next_billing_date=None)
+
+    def test_create_accepts_explicit_next_billing_date(self) -> None:
+        payload = SubscriptionCreate(
+            name="Example",
+            price=100,
+            currency="CNY",
+            cycle_count=1,
+            cycle_unit=CycleUnit.year,
+            payment_method_id=1,
+            start_date="2026-01-01",
+            next_billing_date="2027-03-01",
+        )
+        self.assertEqual(payload.next_billing_date, date(2027, 3, 1))
+
 
 class NextBillingDateAlignmentTests(unittest.TestCase):
     """Tests for _align_to_future — the future-alignment loop on create/update."""

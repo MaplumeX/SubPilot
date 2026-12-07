@@ -41,11 +41,13 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast-store";
 import { EmptyState, ErrorBanner } from "@/components/StateViews";
 import SubscriptionForm from "@/components/SubscriptionForm";
+import RenewSubscriptionDialog from "@/components/RenewSubscriptionDialog";
 import CalendarToolbar, {
   type CalendarViewMode,
 } from "@/components/calendar/CalendarToolbar";
 import CalendarAgenda from "@/components/calendar/CalendarAgenda";
 import DayDetailSheet from "@/components/calendar/DayDetailSheet";
+import { formatBillingDate } from "@/lib/due";
 import { cn, isNonAuthError, toastError } from "@/lib/utils";
 
 const MAX_VISIBLE_EVENTS = 2;
@@ -127,6 +129,7 @@ export default function CalendarPage({
   const [filters, setFilters] = useState<CalendarFilters>(DEFAULT_FILTERS);
   const [selectedDayISO, setSelectedDayISO] = useState<string | null>(null);
   const [editingSub, setEditingSub] = useState<Subscription | null>(null);
+  const [renewingSub, setRenewingSub] = useState<Subscription | null>(null);
   const [busySubId, setBusySubId] = useState<number | null>(null);
 
   const fetchData = useCallback(async () => {
@@ -317,7 +320,30 @@ export default function CalendarPage({
     // Close DayDetailSheet before opening SubscriptionForm so two z-40 sheets
     // never contend on @base-ui/react/dialog focus traps.
     setSelectedDayISO(null);
+    setRenewingSub(null);
     setEditingSub(sub);
+  };
+
+  const handleOpenRenew = (sub: Subscription) => {
+    // Close any open z-40 sheet before opening RenewSubscriptionDialog.
+    setSelectedDayISO(null);
+    setEditingSub(null);
+    setRenewingSub(sub);
+  };
+
+  const handleRenewed = (updated: Subscription) => {
+    replaceSubscription(updated);
+    toast({
+      title: t("renewals.renewedTitle"),
+      message: t("renewals.renewedMessage", {
+        date: formatBillingDate(updated.next_billing_date, locale),
+      }),
+    });
+  };
+
+  const handleSubscriptionMutated = (updated: Subscription) => {
+    replaceSubscription(updated);
+    setEditingSub((prev) => (prev && prev.id === updated.id ? updated : prev));
   };
 
   const handleUpdateSubscription = async (data: SubscriptionCreate) => {
@@ -575,6 +601,7 @@ export default function CalendarPage({
         busySubId={busySubId}
         onAcknowledge={(sub) => void handleAcknowledge(sub)}
         onUnacknowledge={(sub) => void handleUnacknowledge(sub)}
+        onRenew={handleOpenRenew}
         onEdit={handleOpenEdit}
       />
 
@@ -586,6 +613,18 @@ export default function CalendarPage({
         }}
         subscription={editingSub}
         onSubmit={handleUpdateSubscription}
+        onRequestRenew={handleOpenRenew}
+        onSubscriptionMutated={handleSubscriptionMutated}
+      />
+
+      <RenewSubscriptionDialog
+        open={renewingSub !== null}
+        onOpenChange={(open) => {
+          if (!open) setRenewingSub(null);
+        }}
+        subscription={renewingSub}
+        paymentMethods={paymentMethods}
+        onRenewed={(res) => handleRenewed(res.subscription)}
       />
     </div>
   );
