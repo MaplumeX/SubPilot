@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.8] - 2026-12-07
+
+### Added
+
+- **subscriptions:** Early renewal workflow — renew a subscription ahead of its billing date via a new `RenewSubscriptionDialog` and a dedicated renew endpoint, honoring explicit next-billing-date values.
+- **subscriptions:** Renewal ledger backed by a new `renewal_records` table (Alembic migration) that persists manual and auto renewals with payment-method snapshots, exposed through renew, history, edit, and revert-billing-date endpoints plus a **Renewal History** tab in the subscription form.
+
+### Changed
+
+- **subscriptions:** Stop recomputing `next_billing_date` implicitly on renewal so explicit edits are preserved.
+- **i18n:** Replace amortized/cashflow jargon with clearer spend and charge terms across English and Chinese dashboard and statistics copy.
+
 ## [1.1.7] - 2026-12-07
 
 ### Added
