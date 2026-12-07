@@ -1,7 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, RotateCcw } from "lucide-react";
 import type {
   Subscription,
   SubscriptionCreate,
@@ -42,7 +42,9 @@ import {
 } from "@/components/ui/avatar";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { SUPPORTED_CURRENCIES, currencyLabel } from "@/lib/currencies";
+import { computeDefaultNextBillingDate } from "@/lib/renewal";
 import { cn, isNonAuthError, toastError } from "@/lib/utils";
+import RenewalHistoryTab from "@/components/RenewalHistoryTab";
 
 type ReminderMode = "default" | "custom";
 
@@ -52,6 +54,9 @@ interface SubscriptionFormProps {
   onOpenChange: (open: boolean) => void;
   subscription?: Subscription | null;
   onSubmit: (data: SubscriptionCreate) => Promise<void>;
+  onRequestRenew?: (sub: Subscription) => void;
+  onSubscriptionMutated?: (updated: Subscription) => void;
+  initialTab?: "settings" | "history";
 }
 
 const CYCLE_UNITS: CycleUnit[] = ["day", "week", "month", "year"];
@@ -93,9 +98,18 @@ export default function SubscriptionForm({
   onOpenChange,
   subscription,
   onSubmit,
+  onRequestRenew,
+  onSubscriptionMutated,
+  initialTab = "settings",
 }: SubscriptionFormProps) {
   const { t, i18n } = useTranslation();
   const isEdit = !!subscription;
+  const [activeTab, setActiveTab] = useState<"settings" | "history">(
+    isEdit ? initialTab : "settings"
+  );
+  const [currentSub, setCurrentSub] = useState<Subscription | null>(
+    subscription ?? null
+  );
 
   const [name, setName] = useState(subscription?.name ?? "");
   const [price, setPrice] = useState(subscription?.price?.toString() ?? "");
@@ -121,6 +135,10 @@ export default function SubscriptionForm({
     subscription?.status ?? "active"
   );
   const [startDate, setStartDate] = useState(subscription?.start_date ?? "");
+  const [nextBillingDate, setNextBillingDate] = useState(
+    subscription?.next_billing_date ?? ""
+  );
+  const [nextBillingTouched, setNextBillingTouched] = useState(!!subscription);
   const [notes, setNotes] = useState(subscription?.notes ?? "");
   const [logoUrl, setLogoUrl] = useState(subscription?.logo_url ?? "");
   const [logoTab, setLogoTab] = useState("search");
@@ -150,11 +168,27 @@ export default function SubscriptionForm({
   const [existingPaymentMethods, setExistingPaymentMethods] = useState<
     PaymentMethod[]
   >([]);
+  const prevOpenRef = useRef(false);
+  const prevSubIdRef = useRef<number | null>(null);
 
-  // Re-sync all form state when the sheet opens so residual data from a
-  // previous open (create or edit) is cleared.
+  // Re-sync all form state when the sheet opens or switches to a different
+  // subscription, without kicking the user off the Renewal History tab when
+  // the same open subscription is mutated in-place (e.g. rollback delete).
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      prevOpenRef.current = false;
+      prevSubIdRef.current = null;
+      return;
+    }
+    const subId = subscription?.id ?? null;
+    const isFreshOpen = !prevOpenRef.current || prevSubIdRef.current !== subId;
+    prevOpenRef.current = true;
+    prevSubIdRef.current = subId;
+
+    if (isFreshOpen) {
+      setActiveTab(subscription ? initialTab : "settings");
+    }
+    setCurrentSub(subscription ?? null);
     setName(subscription?.name ?? "");
     setPrice(subscription?.price?.toString() ?? "");
     setCurrency(subscription?.currency ?? "CNY");
@@ -169,6 +203,8 @@ export default function SubscriptionForm({
     setPaymentMethod(subscription?.payment_method?.id ?? null);
     setSubStatus(subscription?.status ?? "active");
     setStartDate(subscription?.start_date ?? "");
+    setNextBillingDate(subscription?.next_billing_date ?? "");
+    setNextBillingTouched(!!subscription);
     setNotes(subscription?.notes ?? "");
     setLogoUrl(subscription?.logo_url ?? "");
     setLogoTab("search");
@@ -190,7 +226,23 @@ export default function SubscriptionForm({
     );
     setError("");
     setSubmitting(false);
-  }, [open, subscription]);
+  }, [open, subscription, initialTab]);
+
+  // On create, keep next_billing_date auto-derived from start_date + cycle
+  // until the user edits it manually. On edit, never overwrite implicitly.
+  // See ADR 2026-12-07-early-renewal-and-ledger.
+  const computedDefaultNextBilling = useMemo(() => {
+    const countNum = parseInt(cycleCount, 10);
+    if (!startDate || Number.isNaN(countNum) || countNum < 1) return null;
+    return computeDefaultNextBillingDate(startDate, countNum, cycleUnit);
+  }, [startDate, cycleCount, cycleUnit]);
+
+  useEffect(() => {
+    if (!open || isEdit || nextBillingTouched) return;
+    if (computedDefaultNextBilling) {
+      setNextBillingDate(computedDefaultNextBilling);
+    }
+  }, [open, isEdit, nextBillingTouched, computedDefaultNextBilling]);
 
   useEffect(() => {
     listCategories()
@@ -350,6 +402,7 @@ export default function SubscriptionForm({
         payment_method_id: paymentMethod,
         status: subStatus,
         start_date: startDate,
+        next_billing_date: nextBillingDate || undefined,
         auto_renew: autoRenew,
         notes: notes || null,
         logo_url: logoUrl || null,
@@ -397,11 +450,61 @@ export default function SubscriptionForm({
         </SheetHeader>
 
         <SheetBody>
-          <form
-            id={formId}
-            onSubmit={handleSubmit}
-            className="flex flex-col gap-6"
-          >
+          {isEdit && (
+            <div
+              role="tablist"
+              aria-label={t("subscriptionForm.editTitle")}
+              className="mb-5 grid w-full grid-cols-2 gap-1 rounded-lg border border-border bg-muted p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "settings"}
+                onClick={() => setActiveTab("settings")}
+                className={cn(
+                  "h-8 rounded-md border px-3 text-sm font-medium transition-[color,background-color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                  activeTab === "settings"
+                    ? "border-border bg-card font-semibold text-foreground shadow-ledger-sm dark:border-border-strong"
+                    : "border-transparent text-text-secondary hover:text-foreground"
+                )}
+              >
+                {t("subscriptionForm.tabSettings")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "history"}
+                onClick={() => setActiveTab("history")}
+                className={cn(
+                  "h-8 rounded-md border px-3 text-sm font-medium transition-[color,background-color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                  activeTab === "history"
+                    ? "border-border bg-card font-semibold text-foreground shadow-ledger-sm dark:border-border-strong"
+                    : "border-transparent text-text-secondary hover:text-foreground"
+                )}
+              >
+                {t("subscriptionForm.tabHistory")}
+              </button>
+            </div>
+          )}
+
+          {isEdit && activeTab === "history" && currentSub ? (
+            <RenewalHistoryTab
+              subscription={currentSub}
+              paymentMethods={existingPaymentMethods}
+              locale={i18n.language}
+              onRequestRenew={onRequestRenew}
+              onSubscriptionMutated={(updated) => {
+                setCurrentSub(updated);
+                setNextBillingDate(updated.next_billing_date ?? "");
+                onSubscriptionMutated?.(updated);
+              }}
+            />
+          ) : (
+            <form
+              id={formId}
+              onSubmit={handleSubmit}
+              className="flex flex-col gap-6"
+            >
             {error && (
               <div
                 role="alert"
@@ -562,19 +665,58 @@ export default function SubscriptionForm({
                 )}
               </div>
 
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="start_date" className="text-text-secondary">
-                  {t("subscriptionForm.startDate")}
-                </Label>
-                <Input
-                  id="start_date"
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="tabular-nums"
-                  required
-                />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="start_date" className="text-text-secondary">
+                    {t("subscriptionForm.startDate")}
+                  </Label>
+                  <Input
+                    id="start_date"
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="tabular-nums"
+                    required
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label
+                      htmlFor="next_billing_date"
+                      className="text-text-secondary"
+                    >
+                      {t("subscriptionForm.nextBillingDate")}
+                    </Label>
+                    {computedDefaultNextBilling &&
+                      computedDefaultNextBilling !== nextBillingDate && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNextBillingDate(computedDefaultNextBilling);
+                            if (!isEdit) setNextBillingTouched(false);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        >
+                          <RotateCcw className="size-3" aria-hidden="true" />
+                          <span>{t("subscriptionForm.recalculateBillingDate")}</span>
+                        </button>
+                      )}
+                  </div>
+                  <Input
+                    id="next_billing_date"
+                    type="date"
+                    value={nextBillingDate}
+                    onChange={(e) => {
+                      setNextBillingDate(e.target.value);
+                      setNextBillingTouched(true);
+                    }}
+                    className="tabular-nums"
+                  />
+                </div>
               </div>
+              <p className="-mt-2 text-xs text-muted-foreground">
+                {t("subscriptionForm.nextBillingDateHint")}
+              </p>
 
               <div className="flex items-center justify-between rounded-lg border border-border bg-muted/35 px-3.5 py-2.5">
                 <Label className="text-foreground">
@@ -911,24 +1053,27 @@ export default function SubscriptionForm({
               </div>
             </section>
           </form>
+          )}
         </SheetBody>
 
-        <SheetFooter>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-          >
-            {t("settings.cancel")}
-          </Button>
-          <Button type="submit" form={formId} disabled={submitting}>
-            {submitting
-              ? t("subscriptionForm.saving")
-              : isEdit
-                ? t("subscriptionForm.update")
-                : t("subscriptionForm.create")}
-          </Button>
-        </SheetFooter>
+        {(!isEdit || activeTab === "settings") && (
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+            >
+              {t("settings.cancel")}
+            </Button>
+            <Button type="submit" form={formId} disabled={submitting}>
+              {submitting
+                ? t("subscriptionForm.saving")
+                : isEdit
+                  ? t("subscriptionForm.update")
+                  : t("subscriptionForm.create")}
+            </Button>
+          </SheetFooter>
+        )}
       </SheetContent>
     </Sheet>
   );

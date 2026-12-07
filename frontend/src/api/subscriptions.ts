@@ -1,11 +1,17 @@
 import api from "./client";
 import type {
+  DeleteRenewalResponse,
+  LogoCandidate,
+  RenewalCreate,
+  RenewalHistoryResponse,
+  RenewalRecord,
+  RenewalUpdate,
+  RenewSubscriptionResponse,
   Subscription,
   SubscriptionCreate,
   SubscriptionForecast,
   SubscriptionStats,
   SubscriptionUpdate,
-  LogoCandidate,
 } from "./types";
 
 export async function createSubscription(
@@ -88,5 +94,49 @@ export async function getStats(): Promise<SubscriptionStats> {
 
 export async function getForecast(): Promise<SubscriptionForecast> {
   const { data } = await api.get<SubscriptionForecast>("/subscriptions/forecast");
+  return data;
+}
+
+export async function renewSubscription(
+  subscriptionId: number,
+  payload: RenewalCreate
+): Promise<RenewSubscriptionResponse> {
+  const { data } = await api.post<RenewSubscriptionResponse>(
+    `/subscriptions/${subscriptionId}/renew`,
+    payload
+  );
+  return data;
+}
+
+export async function listRenewalRecords(
+  subscriptionId: number
+): Promise<RenewalHistoryResponse> {
+  const { data } = await api.get<RenewalHistoryResponse>(
+    `/subscriptions/${subscriptionId}/renewals`
+  );
+  return data;
+}
+
+export async function updateRenewalRecord(
+  subscriptionId: number,
+  recordId: number,
+  payload: RenewalUpdate
+): Promise<RenewalRecord> {
+  const { data } = await api.patch<RenewalRecord>(
+    `/subscriptions/${subscriptionId}/renewals/${recordId}`,
+    payload
+  );
+  return data;
+}
+
+export async function deleteRenewalRecord(
+  subscriptionId: number,
+  recordId: number,
+  revertBillingDate = false
+): Promise<DeleteRenewalResponse> {
+  const { data } = await api.delete<DeleteRenewalResponse>(
+    `/subscriptions/${subscriptionId}/renewals/${recordId}`,
+    { params: { revert_billing_date: revertBillingDate } }
+  );
   return data;
 }

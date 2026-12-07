@@ -79,6 +79,7 @@ export interface SubscriptionCreate {
   payment_method_id: number;
   status?: SubscriptionStatus;
   start_date: string;
+  next_billing_date?: string;
   auto_renew?: boolean;
   reminder_enabled?: boolean;
   reminder_mode?: "default" | "custom";
@@ -97,6 +98,7 @@ export interface SubscriptionUpdate {
   payment_method_id?: number;
   status?: SubscriptionStatus;
   start_date?: string;
+  next_billing_date?: string;
   auto_renew?: boolean;
   reminder_enabled?: boolean;
   reminder_mode?: "default" | "custom";
@@ -325,4 +327,66 @@ export interface StatisticsOverview {
   breakdowns: StatisticsBreakdowns;
   forecast: StatisticsForecast;
   ranking: RankingItem[];
+}
+
+export type RenewalSource = "manual" | "auto";
+export type RenewalMode = "cycle" | "duration" | "date";
+export type RenewalAnchor = "billing_date" | "today";
+
+export interface RenewalCreate {
+  mode: RenewalMode;
+  anchor?: RenewalAnchor;
+  period_count?: number;
+  period_unit?: CycleUnit;
+  target_date?: string;
+  paid_at?: string;
+  amount?: number;
+  currency?: string;
+  payment_method_id?: number;
+  notes?: string | null;
+}
+
+export interface RenewalUpdate {
+  paid_at?: string;
+  amount?: number;
+  currency?: string;
+  payment_method_id?: number | null;
+  notes?: string | null;
+}
+
+export interface RenewalRecord {
+  id: number;
+  subscription_id: number;
+  source: RenewalSource;
+  paid_at: string;
+  amount: number;
+  currency: string;
+  converted_amount: number;
+  payment_method_id: number | null;
+  payment_method_name: string | null;
+  period_count: number | null;
+  period_unit: CycleUnit | null;
+  previous_billing_date: string | null;
+  new_billing_date: string;
+  notes: string | null;
+  created_at: string;
+  updated_at: string | null;
+  can_revert_billing_date: boolean;
+}
+
+export interface RenewalHistoryResponse {
+  records: RenewalRecord[];
+  total_count: number;
+  total_spent: number;
+  base_currency: string;
+}
+
+export interface RenewSubscriptionResponse {
+  subscription: Subscription;
+  record: RenewalRecord;
+}
+
+export interface DeleteRenewalResponse {
+  subscription: Subscription;
+  reverted: boolean;
 }

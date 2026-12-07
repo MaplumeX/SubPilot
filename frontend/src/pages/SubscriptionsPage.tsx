@@ -12,6 +12,7 @@ import {
   X,
   Plus,
   CreditCard,
+  CalendarPlus,
 } from "lucide-react";
 import {
   listSubscriptions,
@@ -52,10 +53,12 @@ import {
 } from "@/components/ui/select";
 import SubscriptionForm from "@/components/SubscriptionForm";
 import SubscriptionCard from "@/components/SubscriptionCard";
+import RenewSubscriptionDialog from "@/components/RenewSubscriptionDialog";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { EmptyState, ErrorBanner } from "@/components/StateViews";
 import { toast } from "@/components/ui/toast-store";
 import {
+  formatBillingDate,
   formatDueLabel,
   formatNextBillingDate,
   isDueWithin,
@@ -167,6 +170,9 @@ export default function SubscriptionsPage() {
   const [viewMode, setViewMode] = useState<ViewMode>(getInitialViewMode);
   const [reminderDays, setReminderDays] = useState<number>(3);
   const [deleteTarget, setDeleteTarget] = useState<Subscription | null>(null);
+  const [renewingTarget, setRenewingTarget] = useState<Subscription | null>(
+    null
+  );
 
   const handleViewModeChange = useCallback((mode: ViewMode) => {
     setViewMode(mode);
@@ -247,6 +253,32 @@ export default function SubscriptionsPage() {
     setEditing(null);
     setFormOpen(false);
     reload();
+  };
+
+  const handleOpenRenew = (sub: Subscription) => {
+    setFormOpen(false);
+    setEditing(null);
+    setRenewingTarget(sub);
+  };
+
+  const handleRenewed = (updated: Subscription) => {
+    setSubscriptions((prev) =>
+      prev.map((s) => (s.id === updated.id ? updated : s))
+    );
+    toast({
+      title: t("renewals.renewedTitle"),
+      message: t("renewals.renewedMessage", {
+        date: formatBillingDate(updated.next_billing_date, i18n.language),
+      }),
+    });
+    reload();
+  };
+
+  const handleSubscriptionMutated = (updated: Subscription) => {
+    setSubscriptions((prev) =>
+      prev.map((s) => (s.id === updated.id ? updated : s))
+    );
+    setEditing((prev) => (prev && prev.id === updated.id ? updated : prev));
   };
 
   const handleDelete = async (id: number) => {
@@ -577,6 +609,7 @@ export default function SubscriptionsPage() {
               }}
               onDelete={(target) => setDeleteTarget(target)}
               onAcknowledge={handleAcknowledge}
+              onRenew={handleOpenRenew}
               isDueSoon={isDueSoon}
               formatCycle={formatCycle}
             />
@@ -736,6 +769,19 @@ export default function SubscriptionsPage() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-1.5">
+                        {sub.status === "active" && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleOpenRenew(sub)}
+                          >
+                            <CalendarPlus
+                              className="size-3.5 text-primary"
+                              aria-hidden="true"
+                            />
+                            {t("renewals.renewAction")}
+                          </Button>
+                        )}
                         {dueSoon && !acknowledged && (
                           <Button
                             variant="outline"
@@ -787,6 +833,17 @@ export default function SubscriptionsPage() {
         }}
         subscription={editing}
         onSubmit={editing ? handleUpdate : handleCreate}
+        onRequestRenew={handleOpenRenew}
+        onSubscriptionMutated={handleSubscriptionMutated}
+      />
+
+      <RenewSubscriptionDialog
+        open={renewingTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRenewingTarget(null);
+        }}
+        subscription={renewingTarget}
+        onRenewed={(res) => handleRenewed(res.subscription)}
       />
 
       <ConfirmDialog

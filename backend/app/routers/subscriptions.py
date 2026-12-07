@@ -148,10 +148,11 @@ def create_subscription(
     _validate_category_ownership(db, data.category_id, current_user.id)
     _validate_payment_method_ownership(db, data.payment_method_id, current_user.id)
     dump = data.model_dump()
-    next_date = _compute_next_billing_date(
-        data.start_date, data.cycle_count, data.cycle_unit
-    )
-    dump["next_billing_date"] = _align_to_future(next_date, data.cycle_count, data.cycle_unit)
+    if dump.get("next_billing_date") is None:
+        next_date = _compute_next_billing_date(
+            data.start_date, data.cycle_count, data.cycle_unit
+        )
+        dump["next_billing_date"] = _align_to_future(next_date, data.cycle_count, data.cycle_unit)
     subscription = Subscription(user_id=current_user.id, **dump)
     db.add(subscription)
     db.commit()
@@ -564,18 +565,18 @@ def update_subscription(
     # so stale custom values are cleared even if the client didn't send reminder_days.
     if update_data.get("reminder_mode") == ReminderMode.default:
         update_data["reminder_days"] = None
+    previous_next_billing = subscription.next_billing_date
     for field, value in update_data.items():
         setattr(subscription, field, value)
 
-    cycle_changed = "cycle_count" in update_data or "cycle_unit" in update_data
-    start_changed = "start_date" in update_data
-    if cycle_changed or start_changed:
-        next_date = _compute_next_billing_date(
-            subscription.start_date, subscription.cycle_count, subscription.cycle_unit
-        )
-        subscription.next_billing_date = _align_to_future(
-            next_date, subscription.cycle_count, subscription.cycle_unit
-        )
+    # Never recompute next_billing_date implicitly on start_date/cycle edits,
+    # otherwise manual or early-renewal dates get silently overwritten.
+    # See ADR 2026-12-07-early-renewal-and-ledger.
+    if (
+        subscription.next_billing_date != previous_next_billing
+        and subscription.acknowledged_billing_date != subscription.next_billing_date
+    ):
+        subscription.acknowledged_billing_date = None
 
     db.commit()
     db.refresh(subscription)

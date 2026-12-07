@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { RefreshCw, CheckCircle2, Trash2 } from "lucide-react";
+import { RefreshCw, CheckCircle2, Trash2, CalendarPlus } from "lucide-react";
 import type { Subscription, CycleUnit } from "@/api/types";
 import {
   Card,
@@ -22,6 +22,7 @@ interface SubscriptionCardProps {
   onEdit: (sub: Subscription) => void;
   onDelete: (sub: Subscription) => void | Promise<void>;
   onAcknowledge?: (id: number) => void | Promise<void>;
+  onRenew?: (sub: Subscription) => void;
   isDueSoon: (sub: Subscription) => boolean;
   formatCycle: (count: number, unit: CycleUnit) => string;
 }
@@ -33,6 +34,7 @@ export default function SubscriptionCard({
   onEdit,
   onDelete,
   onAcknowledge,
+  onRenew,
   isDueSoon,
   formatCycle,
 }: SubscriptionCardProps) {
@@ -141,7 +143,7 @@ export default function SubscriptionCard({
         </p>
       </CardContent>
 
-      <CardFooter className="mt-auto gap-2">
+      <CardFooter className="mt-auto flex-wrap gap-2">
         <Button
           variant="outline"
           size="sm"
@@ -150,6 +152,20 @@ export default function SubscriptionCard({
         >
           {t("subscriptions.edit")}
         </Button>
+        {sub.status === "active" && onRenew && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="flex-1"
+            onClick={() => onRenew(sub)}
+          >
+            <CalendarPlus
+              className="size-3.5 text-primary"
+              aria-hidden="true"
+            />
+            {t("renewals.renewAction")}
+          </Button>
+        )}
         {canAcknowledge && onAcknowledge && (
           <Button
             variant="outline"

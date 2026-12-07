@@ -5,6 +5,7 @@ import {
   ArrowRight,
   BellRing,
   CalendarDays,
+  CalendarPlus,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -35,6 +36,7 @@ interface UpcomingScheduleCardProps {
   baseCurrency: string;
   locale: string;
   onAcknowledge: (sub: Subscription) => void;
+  onRenew: (sub: Subscription) => void;
   onSelectSubscription: (sub: Subscription) => void;
 }
 
@@ -60,6 +62,7 @@ export function UpcomingScheduleCard({
   baseCurrency,
   locale,
   onAcknowledge,
+  onRenew,
   onSelectSubscription,
 }: UpcomingScheduleCardProps) {
   const { t } = useTranslation();
@@ -220,6 +223,21 @@ export function UpcomingScheduleCard({
                           </span>
                         )}
                       </div>
+
+                      {event.isCurrentCycle && sub.status === "active" && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => onRenew(sub)}
+                          aria-label={t("renewals.renewAction")}
+                          title={t("renewals.renewAction")}
+                        >
+                          <CalendarPlus
+                            className="size-4 text-primary"
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      )}
 
                       {canAcknowledge && (
                         <Button

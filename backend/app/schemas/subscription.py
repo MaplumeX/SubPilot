@@ -18,6 +18,7 @@ class SubscriptionCreate(BaseModel):
     payment_method_id: int
     status: SubscriptionStatus = SubscriptionStatus.active
     start_date: date
+    next_billing_date: date | None = None
     auto_renew: bool = True
     notes: str | None = None
     logo_url: str | None = None
@@ -53,6 +54,7 @@ class SubscriptionUpdate(BaseModel):
     payment_method_id: int | None = Field(default=None)
     status: SubscriptionStatus | None = None
     start_date: date | None = None
+    next_billing_date: date | None = None
     auto_renew: bool | None = None
     notes: str | None = None
     logo_url: str | None = None
@@ -71,6 +73,8 @@ class SubscriptionUpdate(BaseModel):
     def _validate_reminder_mode(self) -> "SubscriptionUpdate":
         if "payment_method_id" in self.model_fields_set and self.payment_method_id is None:
             raise ValueError("payment_method_id must not be null")
+        if "next_billing_date" in self.model_fields_set and self.next_billing_date is None:
+            raise ValueError("next_billing_date must not be null")
         if self.reminder_mode == ReminderMode.custom:
             if self.reminder_days is None:
                 raise ValueError("reminder_days is required when reminder_mode is 'custom'")
