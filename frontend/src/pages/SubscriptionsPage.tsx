@@ -344,6 +344,21 @@ export default function SubscriptionsPage() {
     });
   };
 
+  const persistSort = (field: string, order: string) => {
+    try {
+      if (field) {
+        localStorage.setItem(
+          SORT_STORAGE_KEY,
+          JSON.stringify({ field, order })
+        );
+      } else {
+        localStorage.removeItem(SORT_STORAGE_KEY);
+      }
+    } catch {
+      // localStorage unavailable
+    }
+  };
+
   const handleSort = (field: string) => {
     let newSortBy: string;
     let newSortOrder: string;
@@ -356,14 +371,33 @@ export default function SubscriptionsPage() {
     }
     setSortBy(newSortBy);
     setSortOrder(newSortOrder);
-    try {
-      localStorage.setItem(
-        SORT_STORAGE_KEY,
-        JSON.stringify({ field: newSortBy, order: newSortOrder })
-      );
-    } catch {
-      // localStorage unavailable
+    persistSort(newSortBy, newSortOrder);
+  };
+
+  const handleSortSelectChange = (value: string | null) => {
+    if (!value || value === "__default__") {
+      setSortBy("");
+      setSortOrder("asc");
+      persistSort("", "asc");
+      return;
     }
+    const nextOrder = value === "converted_price" ? "desc" : "asc";
+    setSortBy(value);
+    setSortOrder(nextOrder);
+    persistSort(value, nextOrder);
+  };
+
+  const handleToggleSortOrder = () => {
+    if (!sortBy) return;
+    const nextOrder = sortOrder === "asc" ? "desc" : "asc";
+    setSortOrder(nextOrder);
+    persistSort(sortBy, nextOrder);
+  };
+
+  const sortFieldLabels: Record<string, string> = {
+    next_billing_date: t("subscriptions.sortNextBilling"),
+    converted_price: t("subscriptions.sortPrice"),
+    name: t("subscriptions.sortName"),
   };
 
   const hasActiveFilters =
@@ -506,6 +540,68 @@ export default function SubscriptionsPage() {
               </SelectContent>
             </Select>
 
+            {viewMode === "card" && (
+              <div className="flex items-center gap-1.5">
+                <Select
+                  value={sortBy || "__default__"}
+                  onValueChange={handleSortSelectChange}
+                >
+                  <SelectTrigger
+                    className="w-[146px] bg-card"
+                    aria-label={t("subscriptions.sortBy")}
+                  >
+                    <SelectValue
+                      label={
+                        sortBy
+                          ? sortFieldLabels[sortBy]
+                          : t("subscriptions.sortDefault")
+                      }
+                      placeholder={t("subscriptions.sortDefault")}
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__default__">
+                      {t("subscriptions.sortDefault")}
+                    </SelectItem>
+                    <SelectItem value="next_billing_date">
+                      {t("subscriptions.sortNextBilling")}
+                    </SelectItem>
+                    <SelectItem value="converted_price">
+                      {t("subscriptions.sortPrice")}
+                    </SelectItem>
+                    <SelectItem value="name">
+                      {t("subscriptions.sortName")}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                {sortBy && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="bg-card text-text-secondary hover:text-foreground"
+                    onClick={handleToggleSortOrder}
+                    aria-label={`${t("subscriptions.toggleSortOrder")} (${
+                      sortOrder === "asc"
+                        ? t("subscriptions.sortOrderAsc")
+                        : t("subscriptions.sortOrderDesc")
+                    })`}
+                    title={
+                      sortOrder === "asc"
+                        ? t("subscriptions.sortOrderAsc")
+                        : t("subscriptions.sortOrderDesc")
+                    }
+                  >
+                    {sortOrder === "asc" ? (
+                      <ArrowUp className="size-4 text-primary" aria-hidden="true" />
+                    ) : (
+                      <ArrowDown className="size-4 text-primary" aria-hidden="true" />
+                    )}
+                  </Button>
+                )}
+              </div>
+            )}
+
             {/* Segmented table / card switcher */}
             <div
               role="group"
@@ -546,19 +642,53 @@ export default function SubscriptionsPage() {
       )}
 
       {loading ? (
-        <div
-          className="space-y-2.5"
-          role="status"
-          aria-live="polite"
-          aria-label={t("subscriptions.loading")}
-        >
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div
-              key={i}
-              className="h-14 rounded-xl border border-border bg-card/70 animate-pulse"
-            />
-          ))}
-        </div>
+        viewMode === "card" ? (
+          <div
+            className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
+            role="status"
+            aria-live="polite"
+            aria-label={t("subscriptions.loading")}
+          >
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div
+                key={i}
+                className="flex flex-col rounded-xl border border-border bg-card animate-pulse"
+              >
+                <div className="flex items-center gap-3 px-5 pt-5 pb-4">
+                  <div className="size-10 shrink-0 rounded-lg bg-muted" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="h-3.5 w-2/3 rounded bg-muted" />
+                    <div className="h-3 w-1/2 rounded bg-muted/70" />
+                  </div>
+                </div>
+                <div className="px-5 pb-4">
+                  <div className="h-6 w-28 rounded bg-muted" />
+                </div>
+                <div className="flex min-h-[56px] items-center justify-between border-t border-border/70 px-5 py-3">
+                  <div className="space-y-1.5">
+                    <div className="h-3 w-28 rounded bg-muted" />
+                    <div className="h-3 w-16 rounded bg-muted/70" />
+                  </div>
+                  <div className="h-8 w-16 rounded-lg bg-muted" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div
+            className="space-y-2.5"
+            role="status"
+            aria-live="polite"
+            aria-label={t("subscriptions.loading")}
+          >
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div
+                key={i}
+                className="h-14 rounded-xl border border-border bg-card/70 animate-pulse"
+              />
+            ))}
+          </div>
+        )
       ) : loadError ? (
         <ErrorBanner
           title={t("errors.loadFailed")}
